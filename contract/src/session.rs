@@ -179,6 +179,9 @@ pub fn lock_funds(
     amount: i128,
     token_address: Address,
 ) -> Result<(), ContractError> {
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
     if amount <= 0 {
         return Err(ContractError::InvalidAmount);
     }
@@ -227,6 +230,9 @@ pub fn complete_session(
     session_id: Bytes,
     caller: Address,
 ) -> Result<(), ContractError> {
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
     let mut session = get_session(env, &session_id)?;
 
     if session.status != SessionStatus::Locked {
@@ -280,6 +286,9 @@ pub fn approve_session(
     session_id: Bytes,
     caller: Address,
 ) -> Result<(), ContractError> {
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
     let mut session = get_session(env, &session_id)?;
 
     if session.status != SessionStatus::Completed {
@@ -344,6 +353,9 @@ pub fn refund_session(
     session_id: Bytes,
     caller: Address,
 ) -> Result<(), ContractError> {
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
     let mut session = get_session(env, &session_id)?;
 
     if session.status != SessionStatus::Locked {

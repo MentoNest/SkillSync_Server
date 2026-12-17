@@ -47,6 +47,9 @@ pub fn open_dispute(
     caller: Address,
     reason: String,
 ) -> Result<(), ContractError> {
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
     let mut s = session::get_session(env, &session_id)?;
 
     if caller != s.buyer && caller != s.seller {
@@ -111,7 +114,10 @@ pub fn resolve_dispute(
     seller_share: i128,
     fee_bps: u32,
 ) -> Result<(i128, i128, i128), ContractError> {
-    admin.require_auth();
+    if !crate::storage::is_initialized(env) {
+        return Err(ContractError::NotInitialized);
+    }
+    crate::admin::require_admin(env, &admin)?;
 
     let mut s = session::get_session(env, &session_id)?;
 

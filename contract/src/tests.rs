@@ -8,8 +8,8 @@
 
 #[cfg(test)]
 mod tests {
-    use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{Address, Bytes, Env, String};
+    use soroban_sdk::testutils::{Address as _, Events};
+    use soroban_sdk::{symbol_short, Address, Bytes, Env, IntoVal, String};
 
     use crate::errors::ContractError;
     use crate::testutil;
@@ -88,6 +88,8 @@ mod tests {
     fn initialize_succeeds_once() {
         let h = Harness::new();
         assert!(h.client.try_initialize(&h.admin, &h.treasury).is_ok());
+        assert_eq!(h.client.get_admin(), Some(h.admin.clone()));
+        assert_eq!(h.client.get_treasury(), Some(h.treasury.clone()));
     }
 
     #[test]
@@ -99,11 +101,48 @@ mod tests {
     }
 
     #[test]
+    fn initialize_emits_event_with_admin_and_treasury() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let admin: Address = Address::generate(&env);
+        let treasury: Address = Address::generate(&env);
+
+        client.initialize(&admin, &treasury).unwrap();
+
+        let (emitter, topics, _data) = env.events().all().last().unwrap();
+        assert_eq!(emitter, contract_id);
+        let topics: soroban_sdk::Vec<soroban_sdk::Val> = topics.try_into().unwrap();
+        assert_eq!(topics.get(0), symbol_short!("init").into_val(&env));
+        assert_eq!(topics.get(1), admin.into_val(&env));
+        assert_eq!(topics.get(2), treasury.into_val(&env));
+    }
+
+    #[test]
     fn admin_only_setters_report_not_initialized_before_initialize() {
-        let h = Harness::new();
-        let err = contract_error(h.client.try_set_platform_fee(&h.admin, &100));
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let caller: Address = Address::generate(&env);
+        let err = contract_error(client.try_set_platform_fee(&caller, &100));
         assert_eq!(err, ContractError::NotInitialized);
         assert_eq!(err.code(), 2);
+    }
+
+    #[test]
+    fn uninitialized_lock_reverts() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let buyer: Address = Address::generate(&env);
+        let seller: Address = Address::generate(&env);
+        let token = testutil::new_token(&env);
+        let id = Bytes::from_slice(&env, &[7u8; 32]);
+        let err = contract_error(client.try_lock_funds(&id, &buyer, &seller, &100, &token));
+        assert_eq!(err, ContractError::NotInitialized);
     }
 
     // ─────────────────────────────────────────────────────────────────────

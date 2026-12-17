@@ -307,6 +307,16 @@ impl SkillSyncContract {
         token::get_fee_token(&env)
     }
 
+    /// The configured admin address, if initialized.
+    pub fn get_admin(env: Env) -> Option<Address> {
+        storage::get_admin(&env)
+    }
+
+    /// The configured treasury address, if initialized.
+    pub fn get_treasury(env: Env) -> Option<Address> {
+        storage::get_treasury(&env)
+    }
+
     /// Admin splits the escrowed amount between buyer and seller to settle
     /// an open dispute. Returns `(buyer_payout, seller_payout, total_fee)`,
     /// each net of the platform fee.
