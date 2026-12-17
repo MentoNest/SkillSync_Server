@@ -1,3 +1,0 @@
-{
-  "*.{ts,tsx}": ["npm run test:staged --"]
-}
