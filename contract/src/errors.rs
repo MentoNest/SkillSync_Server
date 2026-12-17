@@ -99,6 +99,12 @@ pub enum ContractError {
     InvalidWasmHash = 600,
     /// The low-level contract upgrade call failed.
     UpgradeFailed = 601,
+
+    // ── Safety (700–799) ───────────────────────────────────────────────
+    /// A reentrant call was detected while a payout was in progress.
+    ReentrancyDetected = 700,
+    /// The session has expired and can no longer be progressed.
+    SessionExpired = 701,
 }
 
 impl From<ContractError> for u32 {
@@ -205,6 +211,14 @@ impl core::fmt::Display for ContractError {
                 "UpgradeFailed",
                 "the low-level contract upgrade call failed",
             ),
+            ContractError::ReentrancyDetected => (
+                "ReentrancyDetected",
+                "a reentrant call was detected during payout",
+            ),
+            ContractError::SessionExpired => (
+                "SessionExpired",
+                "the session has expired and can no longer be progressed",
+            ),
         };
 
         write!(f, "{}: {} - {}", self.code(), name, description)
@@ -217,7 +231,7 @@ mod tests {
 
     /// Every variant the contract can return, with the code each one is
     /// specified to carry.
-    const ALL: [(ContractError, u32); 28] = [
+    const ALL: [(ContractError, u32); 30] = [
         // Initialization.
         (AlreadyInitialized, 1),
         (NotInitialized, 2),
@@ -250,6 +264,9 @@ mod tests {
         // Upgrades.
         (InvalidWasmHash, 600),
         (UpgradeFailed, 601),
+        // Safety.
+        (ReentrancyDetected, 700),
+        (SessionExpired, 701),
     ];
 
     #[test]

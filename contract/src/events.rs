@@ -206,6 +206,19 @@ pub fn emit_fee_token_mismatch(
     );
 }
 
+/// Emitted when a locked session expires and is auto-cancelled with a refund.
+pub fn emit_session_expired_and_cancelled(
+    env: &Env,
+    session_id: &Bytes,
+    buyer: &Address,
+    amount: i128,
+) {
+    env.events().publish(
+        (symbol_short!("sess_exp"), session_id.clone()),
+        (buyer.clone(), amount, env.ledger().sequence()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

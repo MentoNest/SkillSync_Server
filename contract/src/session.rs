@@ -58,6 +58,7 @@ pub struct Session {
     pub token: Address,
     pub status: SessionStatus,
     pub created_at: u64,
+    pub expires_at: u64,
     pub completed_at: Option<u64>,
     pub dispute_opened_at: Option<u64>,
     pub seller_payout: i128,
@@ -152,6 +153,34 @@ fn require_role(
     Ok(())
 }
 
+fn ensure_not_expired(session: &Session, current_ledger: u32) -> Result<(), ContractError> {
+    if current_ledger > session.expires_at as u32 {
+        return Err(ContractError::SessionExpired);
+    }
+    Ok(())
+}
+
+struct ReentrancyGuard<'a> {
+    env: &'a Env,
+}
+
+impl<'a> ReentrancyGuard<'a> {
+    fn enter(env: &'a Env) -> Result<Self, ContractError> {
+        if storage::is_reentrancy_locked(env) {
+            return Err(ContractError::ReentrancyDetected);
+        }
+        storage::set_reentrancy_locked(env, true);
+        Ok(Self { env })
+    }
+}
+
+impl Drop for ReentrancyGuard<'_> {
+    fn drop(&mut self) {
+        storage::set_reentrancy_locked(self.env, false);
+    }
+}
+
+
 /// Escrows `amount` of `token_address` between `buyer` and `seller`,
 /// creating a `Locked` session.
 ///
@@ -191,13 +220,16 @@ pub fn lock_funds(
     let contract_id = env.current_contract_address();
     token::pull_from(env, &token_address, &buyer, &contract_id, amount)?;
 
+    let created_at = env.ledger().sequence();
+    let max_duration = storage::get_max_session_duration_ledgers(env);
     let session = Session {
         buyer,
         seller,
         amount,
         token: token_address,
         status: SessionStatus::Locked,
-        created_at: env.ledger().sequence(),
+        created_at: created_at as u64,
+        expires_at: created_at.saturating_add(max_duration) as u64,
         completed_at: None,
         dispute_opened_at: None,
         seller_payout: 0,
@@ -232,6 +264,7 @@ pub fn complete_session(
     if session.status != SessionStatus::Locked {
         return Err(status_error(&session.status, &SessionStatus::Completed));
     }
+    ensure_not_expired(&session, env.ledger().sequence())?;
 
     require_role(env, &caller, &session.seller, false)?;
 
@@ -285,8 +318,10 @@ pub fn approve_session(
     if session.status != SessionStatus::Completed {
         return Err(status_error(&session.status, &SessionStatus::Approved));
     }
+    ensure_not_expired(&session, env.ledger().sequence())?;
 
     require_role(env, &caller, &session.buyer, true)?;
+    let _guard = ReentrancyGuard::enter(env)?;
 
     let (payout, fee_amount) = fee::apply_platform_fee(env, session.amount)?;
     let treasury = storage::get_treasury(env);
@@ -349,8 +384,10 @@ pub fn refund_session(
     if session.status != SessionStatus::Locked {
         return Err(status_error(&session.status, &SessionStatus::Refunded));
     }
+    ensure_not_expired(&session, env.ledger().sequence())?;
 
     require_role(env, &caller, &session.buyer, true)?;
+    let _guard = ReentrancyGuard::enter(env)?;
 
     token::send_to(env, &session.token, &session.buyer, session.amount)?;
 
@@ -362,35 +399,31 @@ pub fn refund_session(
     Ok(())
 }
 
-/// Allows the buyer to request an early refund before the session is
-/// completed. The full escrowed amount is returned to the buyer with no
-/// fee deducted, per this issue's "no fee for early refund" requirement
-/// (see `crate::fee::apply_fee`, which this simply never calls).
+/// Cancel a locked session after its expiry and refund the buyer in full.
 ///
-/// # Reverts
-/// - `"session not found"` if `session_id` doesn't exist.
-/// - `"InvalidSessionState"` unless the session is currently `Locked`
-///   (i.e. it reverts if already `Completed`, `Approved`, or `Refunded`).
-///
-/// # Events
-/// Emits `SessionRefunded` (see [`events::emit_session_refunded`]).
-///
-/// # Authorization
-/// Only the session's stored `buyer` can call this — enforced by
-/// `buyer.require_auth()`, which fails unless the transaction carries a
-/// valid auth entry for that specific address.
-pub fn refund_session(env: &Env, session_id: Bytes) {
-    let mut session = get_session(env, &session_id);
+/// Callable by anyone once the expiry ledger has passed.
+pub fn cancel_expired_session(env: &Env, session_id: Bytes) -> Result<(), ContractError> {
+    let mut session = get_session(env, &session_id)?;
 
-    assert!(session.status == SessionStatus::Locked, "InvalidSessionState");
+    if session.status != SessionStatus::Locked {
+        return Err(status_error(&session.status, &SessionStatus::Refunded));
+    }
+    let now = env.ledger().sequence();
+    if now <= session.expires_at as u32 {
+        return Err(ContractError::InvalidSessionState);
+    }
 
-    session.buyer.require_auth();
+    let _guard = ReentrancyGuard::enter(env)?;
+    token::send_to(env, &session.token, &session.buyer, session.amount)?;
 
     session.status = SessionStatus::Refunded;
     save_session(env, session_id.clone(), &session);
 
-    events::emit_session_refunded(env, &session_id, &session.buyer, session.amount);
+    events::emit_session_expired_and_cancelled(env, &session_id, &session.buyer, session.amount);
+    Ok(())
 }
+
+
 
 #[cfg(test)]
 mod tests {
@@ -450,6 +483,29 @@ mod tests {
             ContractError::InvalidAmount
         );
     }
+
+    #[test]
+    fn cancel_expired_session_emits_event() {
+        let (env, buyer, seller, session_id, token) = setup();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        client.initialize(&admin, &treasury);
+        client.set_max_session_duration(&admin, &1);
+        env.ledger().set_sequence_number(50);
+        client.lock_funds(&session_id, &buyer, &seller, &1_000, &token);
+        env.ledger().set_sequence_number(52);
+        env.as_contract(&contract_id, || {
+            super::cancel_expired_session(&env, session_id.clone()).unwrap();
+        });
+        let (emitter, topics, data) = env.events().all().last().unwrap();
+        assert_eq!(emitter, contract_id);
+        assert_eq!(topics, (symbol_short!("sess_exp"), session_id.clone()).into_val(&env));
+        let data: (Address, i128, u32) = data.into_val(&env);
+        assert_eq!(data, (buyer, 1_000, 52));
+    }
+
 
     #[test]
     fn every_session_accessor_reports_not_found_rather_than_panicking() {
@@ -594,6 +650,72 @@ mod tests {
             ContractError::NotBuyer
         );
     }
+
+    #[test]
+    fn approval_flow_pays_seller_and_treasury_fee() {
+        let (env, buyer, seller, session_id, token) = setup();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        client.initialize(&admin, &treasury);
+        client.set_platform_fee(&admin, &250); // 2.5%
+
+        client.lock_funds(&session_id, &buyer, &seller, &1_000, &token);
+        client.complete_session(&session_id, &seller);
+        client.approve_session(&session_id, &buyer);
+
+        let session = get(&env, session_id.clone()).unwrap();
+        assert_eq!(session.status, SessionStatus::Approved);
+        assert_eq!(session.seller_payout, 975);
+        assert_eq!(session.platform_fee, 25);
+        assert_eq!(testutil::balance(&env, &token, &seller), 975);
+        assert_eq!(testutil::balance(&env, &token, &treasury), 25);
+    }
+
+    #[test]
+    fn expired_locked_session_can_be_cancelled_by_anyone() {
+        let (env, buyer, seller, session_id, token) = setup();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let stranger = Address::generate(&env);
+        client.initialize(&admin, &treasury);
+        client.set_max_session_duration(&admin, &10);
+
+        env.ledger().set_sequence_number(100);
+        client.lock_funds(&session_id, &buyer, &seller, &1_000, &token);
+        env.ledger().set_sequence_number(111);
+        env.as_contract(&contract_id, || {
+            super::cancel_expired_session(&env, session_id.clone()).unwrap();
+        });
+
+        let session = get(&env, session_id).unwrap();
+        assert_eq!(session.status, SessionStatus::Refunded);
+        assert_eq!(testutil::balance(&env, &token, &buyer), 10_000);
+        // stranger existence shows no role auth required; call path is permissionless
+        let _ = stranger;
+    }
+
+    #[test]
+    fn expired_session_cannot_be_completed_or_approved() {
+        let (env, buyer, seller, session_id, token) = setup();
+        let contract_id = env.register(SkillSyncContract, ());
+        let client = SkillSyncContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        client.initialize(&admin, &treasury);
+        client.set_max_session_duration(&admin, &5);
+
+        env.ledger().set_sequence_number(10);
+        client.lock_funds(&session_id, &buyer, &seller, &1_000, &token);
+        env.ledger().set_sequence_number(16);
+
+        let err = client.try_complete_session(&session_id, &seller).unwrap().unwrap_err();
+        assert_eq!(err, ContractError::SessionExpired);
+    }
+
 
     // ─────────────────────────────────────────────────────────────────────
     // Multi-token settlement

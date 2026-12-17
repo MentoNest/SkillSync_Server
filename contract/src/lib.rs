@@ -307,6 +307,25 @@ impl SkillSyncContract {
         token::get_fee_token(&env)
     }
 
+    /// Configure max session lifetime in ledgers (admin only).
+    pub fn set_max_session_duration(
+        env: Env,
+        caller: Address,
+        max_duration_ledgers: u32,
+    ) -> Result<(), ContractError> {
+        admin::set_max_session_duration(&env, caller, max_duration_ledgers)
+    }
+
+    /// Return the maximum session lifetime in ledgers.
+    pub fn get_max_session_duration(env: Env) -> u32 {
+        admin::get_max_session_duration(&env)
+    }
+
+    /// Cancel an expired locked session and refund the buyer in full.
+    pub fn cancel_expired_session(env: Env, session_id: Bytes) -> Result<(), ContractError> {
+        session::cancel_expired_session(&env, session_id)
+    }
+
     /// Admin splits the escrowed amount between buyer and seller to settle
     /// an open dispute. Returns `(buyer_payout, seller_payout, total_fee)`,
     /// each net of the platform fee.

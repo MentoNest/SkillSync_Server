@@ -132,6 +132,24 @@ pub fn set_dispute_window(
     Ok(())
 }
 
+/// Set the maximum session lifetime in ledgers (admin only).
+pub fn set_max_session_duration(
+    env: &Env,
+    caller: Address,
+    max_duration_ledgers: u32,
+) -> Result<(), ContractError> {
+    require_admin(env, &caller)?;
+    storage::set_max_session_duration_ledgers(env, max_duration_ledgers);
+    env.events()
+        .publish((symbol_short!("max_dur"), max_duration_ledgers), ());
+    Ok(())
+}
+
+/// Return the maximum session lifetime in ledgers.
+pub fn get_max_session_duration(env: &Env) -> u32 {
+    storage::get_max_session_duration_ledgers(env)
+}
+
 /// Return the dispute resolution window in ledgers.
 ///
 /// Falls back to [`DEFAULT_DISPUTE_WINDOW`] before an admin sets one.

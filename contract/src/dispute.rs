@@ -111,8 +111,12 @@ pub fn resolve_dispute(
     seller_share: i128,
     fee_bps: u32,
 ) -> Result<(i128, i128, i128), ContractError> {
-    admin.require_auth();
-
+    crate::admin::require_admin(env, &admin)?;
+    if crate::storage::is_reentrancy_locked(env) {
+        return Err(ContractError::ReentrancyDetected);
+    }
+    crate::storage::set_reentrancy_locked(env, true);
+    let result = (|| {
     let mut s = session::get_session(env, &session_id)?;
 
     if s.status != SessionStatus::Disputed {
@@ -141,14 +145,7 @@ pub fn resolve_dispute(
         .checked_add(seller_fee)
         .ok_or(ContractError::Overflow)?;
 
-    s.status = SessionStatus::Resolved;
-    s.seller_payout = seller_payout;
-    s.platform_fee = total_fee;
-    session::save_session(env, session_id, &s);
-
-    // Both legs are moved in the session's own token, and only after the
-    // session is marked `Resolved` so a transfer failure reverts the whole
-    // resolution rather than leaving a half-settled split on record.
+    // Move funds first; only persist the resolved state after transfers succeed.
     if buyer_payout > 0 {
         crate::token::send_to(env, &s.token, &s.buyer, buyer_payout)?;
     }
@@ -156,6 +153,11 @@ pub fn resolve_dispute(
         crate::token::send_to(env, &s.token, &s.seller, seller_payout)?;
     }
     crate::token::route_fee_to_treasury(env, &s.token, total_fee);
+
+    s.status = SessionStatus::Resolved;
+    s.seller_payout = seller_payout;
+    s.platform_fee = total_fee;
+    session::save_session(env, session_id, &s);
 
     events::emit_dispute_resolved(
         env,
@@ -168,6 +170,9 @@ pub fn resolve_dispute(
     );
 
     Ok((buyer_payout, seller_payout, total_fee))
+    })();
+    crate::storage::set_reentrancy_locked(env, false);
+    result
 }
 
 /// Read-only accessor, for callers/tests that need to inspect state.
