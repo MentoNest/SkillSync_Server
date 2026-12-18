@@ -14,7 +14,12 @@ const contextFor = (request: object, handler = () => undefined) =>
 
 describe('JwtAuthGuard', () => {
   const jwt = new JwtService({ secret: 's' });
-  const guard = new JwtAuthGuard(new JwtStrategy(jwt));
+  const blacklist = { isRevoked: jest.fn().mockResolvedValue(false) };
+  const guard = new JwtAuthGuard(
+    new JwtStrategy(jwt),
+    blacklist as never,
+    { getAllAndOverride: () => undefined } as never,
+  );
   const payload = { sub: 'u1', wallet: 'G', roles: ['admin'] };
 
   it('attaches the user for a valid access token', async () => {
@@ -23,7 +28,12 @@ describe('JwtAuthGuard', () => {
       headers: { authorization: `Bearer ${token}` },
     };
     await expect(guard.canActivate(contextFor(request))).resolves.toBe(true);
-    expect(request.user).toEqual({ id: 'u1', wallet: 'G', roles: ['admin'] });
+    expect(request.user).toEqual({
+      id: 'u1',
+      wallet: 'G',
+      roles: ['admin'],
+      jti: undefined,
+    });
   });
 
   it('rejects a missing token', async () => {

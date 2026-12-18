@@ -7,6 +7,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { TokenBlacklistService } from './token-blacklist.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { WalletStrategy } from './strategies/wallet.strategy';
 
@@ -30,7 +31,16 @@ import { WalletStrategy } from './strategies/wallet.strategy';
     RolesGuard,
     JwtStrategy,
     WalletStrategy,
+    TokenBlacklistService,
   ],
-  exports: [AuthService, JwtAuthGuard, RolesGuard, JwtStrategy, WalletStrategy, JwtModule],
+  exports: [
+    AuthService,
+    JwtAuthGuard,
+    RolesGuard,
+    JwtStrategy,
+    WalletStrategy,
+    TokenBlacklistService,
+    JwtModule,
+  ],
 })
 export class AuthModule {}
