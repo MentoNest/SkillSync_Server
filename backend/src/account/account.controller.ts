@@ -10,12 +10,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthUser, CurrentUser } from '../common/auth/auth-user';
-import { Roles, RolesGuard } from '../common/auth/roles.guard';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { AccountService } from './account.service';
 
-/** Expects an upstream auth guard to populate `req.user`. */
+/** Authenticated with the JWT guard; admin routes also require the `admin` role. */
 @Controller({ version: '1' })
-@UseGuards(RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class AccountController {
   constructor(private readonly accounts: AccountService) {}
 

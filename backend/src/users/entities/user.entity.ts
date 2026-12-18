@@ -1,4 +1,14 @@
 import {
+  IsEmail,
+  IsEnum,
+  IsLocale,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Length,
+  Matches,
+} from 'class-validator';
+import {
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -20,24 +30,47 @@ export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Index({ unique: true })
+  @Index('IDX_users_wallet_address', { unique: true })
   @Column({ type: 'varchar', length: 56 })
+  @Matches(/^G[A-Z2-7]{55}$/, { message: 'walletAddress must be a Stellar public key' })
   walletAddress: string;
 
+  /** Optional, but unique when present (Postgres allows many NULLs). */
   @Column({ type: 'varchar', length: 255, nullable: true, unique: true })
+  @IsOptional()
+  @IsEmail()
   email: string | null;
 
-  @Index()
+  @Index('IDX_users_display_name')
   @Column({ type: 'varchar', length: 50, nullable: true })
+  @IsOptional()
+  @IsString()
+  @Length(1, 50)
   displayName: string | null;
 
-  @Index()
+  @Index('IDX_users_status')
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.Active })
+  @IsEnum(UserStatus)
   status: UserStatus;
 
   @ManyToMany(() => Role, { eager: true })
   @JoinTable({ name: 'user_roles' })
   roles: Role[];
+
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  @IsOptional()
+  @IsUrl()
+  avatarUrl: string | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  @IsOptional()
+  @IsString()
+  timezone: string | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  @IsOptional()
+  @IsLocale()
+  locale: string | null;
 
   @OneToOne(() => MentorProfile, (profile) => profile.user)
   mentorProfile?: MentorProfile;
@@ -45,14 +78,18 @@ export class User {
   @OneToOne(() => MenteeProfile, (profile) => profile.user)
   menteeProfile?: MenteeProfile;
 
+  @Index('IDX_users_created_at')
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
 
-  /** Set by soft delete; filtered out of every default query. */
-  @Index()
+  @Index('IDX_users_last_login_at')
+  @Column({ type: 'timestamptz', nullable: true })
+  lastLoginAt: Date | null;
+
+  @Index('IDX_users_deleted_at')
   @DeleteDateColumn({ type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
 }

@@ -12,7 +12,9 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { CurrentUser, AuthUser } from '../common/auth/auth-user';
-import { Roles, RolesGuard } from '../common/auth/roles.guard';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { RequestVerificationDto, VerifyMentorDto } from './dto/verification.dto';
 import { VerificationService } from './verification.service';
 
@@ -23,11 +25,10 @@ const pipe = new ValidationPipe({
 });
 
 /**
- * Admin routes require the `admin` role. They expect an upstream auth guard
- * (JWT) to populate `req.user`; without one every call is rejected.
+ * Authenticated with the JWT guard; admin routes also require the `admin` role.
  */
 @Controller({ version: '1' })
-@UseGuards(RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class VerificationController {
   constructor(private readonly verification: VerificationService) {}
 
