@@ -38,6 +38,8 @@ export class JwtStrategy {
       wallet: payload.wallet,
       roles: payload.roles,
       jti: payload.jti,
+      status: payload.status,
+      iat: payload.iat,
     };
   }
 }

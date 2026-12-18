@@ -11,6 +11,12 @@ import {
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
 
+export interface AvailabilitySlot {
+  dayOfWeek: number;
+  start: string;
+  end: string;
+}
+
 export enum VerificationMethod {
   Email = 'email',
   Id = 'id',
@@ -66,6 +72,18 @@ export class MentorProfile {
 
   @Column({ type: 'simple-array', nullable: true })
   verificationMethods: VerificationMethod[] | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  availabilitySlots: AvailabilitySlot[] | null;
+
+  @Column({ type: 'simple-array', nullable: true })
+  portfolioLinks: string[] | null;
+
+  @Column({ type: 'text', nullable: true })
+  education: string | null;
+
+  @Column({ type: 'simple-array', nullable: true })
+  certifications: string[] | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

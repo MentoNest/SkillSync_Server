@@ -3,6 +3,7 @@ export interface JwtPayload {
   wallet: string;
   roles: string[];
   type: 'access' | 'refresh';
+  status?: string;
   jti?: string;
   iat?: number;
   exp?: number;
@@ -13,6 +14,8 @@ export interface AuthUser {
   wallet: string;
   roles: string[];
   jti?: string;
+  status?: string;
+  iat?: number;
 }
 
 export type AuthErrorCode =

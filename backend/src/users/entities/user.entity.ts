@@ -9,6 +9,7 @@ import {
   Matches,
 } from 'class-validator';
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -23,6 +24,7 @@ import {
 import { MenteeProfile } from '../../profiles/entities/mentee-profile.entity';
 import { MentorProfile } from '../../profiles/entities/mentor-profile.entity';
 import { UserStatus } from '../enums/user-status.enum';
+import { defaultDisplayName } from '../username/display-name';
 import { Role } from './role.entity';
 
 @Entity('users')
@@ -40,6 +42,13 @@ export class User {
   @IsOptional()
   @IsEmail()
   email: string | null;
+
+  /** Stored lowercase; unique at the database level. Nullable for existing users. */
+  @Column({ type: 'varchar', length: 30, nullable: true, unique: true })
+  username: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  usernameChangedAt: Date | null;
 
   @Index('IDX_users_display_name')
   @Column({ type: 'varchar', length: 50, nullable: true })
@@ -92,4 +101,11 @@ export class User {
   @Index('IDX_users_deleted_at')
   @DeleteDateColumn({ type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
+
+  @BeforeInsert()
+  setDefaultDisplayName(): void {
+    if (!this.displayName) {
+      this.displayName = defaultDisplayName(this.walletAddress);
+    }
+  }
 }

@@ -177,6 +177,7 @@ export class AuthService {
       sub: user.id,
       wallet: user.walletAddress,
       roles: (user.roles ?? []).map((role) => role.name),
+      status: user.status,
     };
     const access: JwtPayload = { ...base, type: 'access', jti: randomUUID() };
     const refresh: JwtPayload = { ...base, type: 'refresh', jti: randomUUID() };
