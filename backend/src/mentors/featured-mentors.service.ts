@@ -9,7 +9,7 @@ import { AuditService } from '../audit/audit.service';
 import { PaginationService } from '../common/pagination/pagination.service';
 import { PaginatedResponse } from '../common/pagination/pagination.types';
 import { featuredConfig, featuredCutoff } from './featured-config';
-import { MentorProfile } from './entities/mentor-profile.entity';
+import { MentorProfile } from '../profiles/entities/mentor-profile.entity';
 
 export interface FeaturedMentorCard {
   id: string;

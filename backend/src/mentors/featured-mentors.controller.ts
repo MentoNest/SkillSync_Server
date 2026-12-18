@@ -13,7 +13,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthUser, CurrentUser } from '../common/auth/auth-user';
-import { Roles, RolesGuard } from '../common/auth/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import { ApiPaginatedQuery } from '../common/pagination/api-paginated-query.decorator';
 import { PaginationQueryDto } from '../common/pagination/pagination-query.dto';
 import { FeatureMentorDto, ReorderFeaturedDto } from './dto/featured.dto';
@@ -30,10 +32,10 @@ export class FeaturedMentorsController {
     return this.featured.listFeatured(query.page, query.limit);
   }
 
-  // Admin routes need an upstream JWT guard to populate `req.user`.
+  // Admin routes: JWT-authenticated and restricted to the admin role.
 
   @Post('admin/mentors/:mentorId/feature')
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   @HttpCode(HttpStatus.OK)
   feature(
@@ -45,7 +47,7 @@ export class FeaturedMentorsController {
   }
 
   @Delete('admin/mentors/:mentorId/unfeature')
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   unfeature(
     @Param('mentorId', ParseUUIDPipe) mentorId: string,
@@ -55,7 +57,7 @@ export class FeaturedMentorsController {
   }
 
   @Patch('admin/mentors/featured/order')
-  @UseGuards(RolesGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   reorder(@Body() dto: ReorderFeaturedDto, @CurrentUser() admin: AuthUser) {
     return this.featured.reorder(dto.mentorIds, admin.id);

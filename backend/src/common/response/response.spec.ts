@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { lastValueFrom, of } from 'rxjs';
-import { buildErrorEnvelope } from './error-envelope.filter';
+import { AllExceptionsFilter } from '../filters/all-exceptions.filter';
 import { ResponseInterceptor } from './response.interceptor';
 import {
   RESPONSE_MESSAGE_KEY,
@@ -85,9 +85,12 @@ describe('ResponseInterceptor', () => {
   });
 });
 
-describe('buildErrorEnvelope', () => {
+const buildErrorEnvelope = (exception: unknown, request: never) =>
+  new AllExceptionsFilter().buildBody(exception, request);
+
+describe('error envelope (AllExceptionsFilter)', () => {
   const request = {
-    originalUrl: '/api/v1/x',
+    url: '/api/v1/x',
     headers: { 'x-request-id': 'req-1' },
   } as never;
 
@@ -96,6 +99,7 @@ describe('buildErrorEnvelope', () => {
       success: false,
       statusCode: 404,
       error: 'Not Found',
+      code: 'not_found',
       message: 'gone',
       path: '/api/v1/x',
       requestId: 'req-1',

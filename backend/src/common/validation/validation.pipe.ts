@@ -1,36 +1,22 @@
-import { BadRequestException, ValidationError, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
+import {
+  formatValidationErrors,
+  validationExceptionFactory,
+} from '../filters/validation-errors';
 
-export interface FieldErrors {
-  field: string;
-  errors: string[];
-}
-
-export function flattenErrors(errors: ValidationError[], parent = ''): FieldErrors[] {
-  return errors.flatMap((error) => {
-    const field = parent ? `${parent}.${error.property}` : error.property;
-    return [
-      ...(error.constraints
-        ? [{ field, errors: Object.values(error.constraints) }]
-        : []),
-      ...flattenErrors(error.children ?? [], field),
-    ];
-  });
-}
+/** Kept for callers that flatten nested class-validator errors. */
+export const flattenErrors = formatValidationErrors;
 
 /**
  * Strict global pipe: strips unknown properties, rejects requests that send
- * them, and converts payloads/params into DTO instances.
+ * them, and converts payloads/params into DTO instances. Failures use the
+ * shared `{ field, errors[] }` format.
  */
 export function createValidationPipe(): ValidationPipe {
   return new ValidationPipe({
     whitelist: true,
     forbidNonWhitelisted: true,
     transform: true,
-    exceptionFactory: (errors) =>
-      new BadRequestException({
-        message: 'Validation failed',
-        error: 'Bad Request',
-        errors: flattenErrors(errors),
-      }),
+    exceptionFactory: validationExceptionFactory,
   });
 }

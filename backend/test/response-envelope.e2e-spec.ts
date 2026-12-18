@@ -11,7 +11,7 @@ import { Test } from '@nestjs/testing';
 import { IsString } from 'class-validator';
 import request from 'supertest';
 import { RequestIdMiddleware } from '../src/common/middleware/request-id.middleware';
-import { ErrorEnvelopeFilter } from '../src/common/response/error-envelope.filter';
+import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
 import { ResponseMessage } from '../src/common/response/response.decorators';
 import { ResponseInterceptor } from '../src/common/response/response.interceptor';
 import { createValidationPipe } from '../src/common/validation/validation.pipe';
@@ -56,7 +56,7 @@ describe('Response envelope (e2e, controller level)', () => {
     app.use(new RequestIdMiddleware().use.bind(new RequestIdMiddleware()));
     app.useGlobalPipes(createValidationPipe());
     app.useGlobalInterceptors(new ResponseInterceptor(app.get(Reflector)));
-    app.useGlobalFilters(new ErrorEnvelopeFilter());
+    app.useGlobalFilters(new AllExceptionsFilter());
     await app.init();
   });
 
@@ -95,6 +95,7 @@ describe('Response envelope (e2e, controller level)', () => {
       success: false,
       statusCode: 400,
       error: 'Bad Request',
+      code: 'validation_failed',
       path: '/api/v1/demo',
     });
     expect(response.body.requestId).toEqual(expect.any(String));

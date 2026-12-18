@@ -15,14 +15,3 @@ export interface ListData<T = unknown> {
   meta: PaginationMeta | Record<string, unknown>;
   links?: Record<string, string | null>;
 }
-
-export interface ErrorEnvelope {
-  success: false;
-  statusCode: number;
-  error: string;
-  message: string;
-  timestamp: string;
-  path: string;
-  requestId: string | null;
-  errors?: Array<{ field: string; errors: string[] }>;
-}

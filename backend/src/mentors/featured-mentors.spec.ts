@@ -4,7 +4,7 @@ import {
   prioritizeFeatured,
   toFeaturedCard,
 } from './featured-mentors.service';
-import { MentorProfile } from './entities/mentor-profile.entity';
+import { MentorProfile } from '../profiles/entities/mentor-profile.entity';
 
 const DAY = 24 * 60 * 60 * 1000;
 

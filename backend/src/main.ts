@@ -2,7 +2,7 @@ import { VersioningType } from '@nestjs/common';
 import { NestFactory, Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
-import { ErrorEnvelopeFilter } from './common/response/error-envelope.filter';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ResponseInterceptor } from './common/response/response.interceptor';
 import { createValidationPipe } from './common/validation/validation.pipe';
 
@@ -12,7 +12,7 @@ async function bootstrap() {
   app.enableVersioning({ type: VersioningType.URI });
   app.useGlobalPipes(createValidationPipe());
   app.useGlobalInterceptors(new ResponseInterceptor(app.get(Reflector)));
-  app.useGlobalFilters(new ErrorEnvelopeFilter());
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   const document = SwaggerModule.createDocument(
     app,
