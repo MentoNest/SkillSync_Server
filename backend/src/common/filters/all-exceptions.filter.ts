@@ -11,6 +11,7 @@ import { ErrorCode, STATUS_ERROR_CODES } from '../exceptions/app.exceptions';
 import { FieldErrors } from './validation-errors';
 
 export interface ErrorResponseBody {
+  success: false;
   statusCode: number;
   message: string;
   error: string;
@@ -64,6 +65,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         : String(payload.message ?? exception.message);
 
       return {
+        success: false,
         statusCode,
         message,
         error:
@@ -85,6 +87,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     // Unknown errors: never leak internals outside non-production.
     const stack = exception instanceof Error ? exception.stack : undefined;
     return {
+      success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       message: 'Internal server error',
       error: 'Internal Server Error',

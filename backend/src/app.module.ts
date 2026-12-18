@@ -6,8 +6,10 @@ import { ApiDeprecationMiddleware } from './api-deprecation.middleware';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
+import { PaginationModule } from './common/pagination/pagination.module';
 import { ThrottlerModule } from './common/throttler/throttler.module';
 import { DatabaseModule } from './database/database.module';
+import { MentorsModule } from './mentors/mentors.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { RedisModule } from './redis/redis.module';
 import { SeedModule } from './seed/seed.module';
@@ -19,6 +21,7 @@ import { VerificationModule } from './verification/verification.module';
     DatabaseModule,
     RedisModule,
     AuditModule,
+    PaginationModule,
     AuthModule,
     SeedModule,
     ThrottlerModule,
@@ -26,6 +29,7 @@ import { VerificationModule } from './verification/verification.module';
     UsersModule,
     VerificationModule,
     AccountModule,
+    MentorsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
