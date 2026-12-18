@@ -25,6 +25,27 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## API versioning
+
+The API uses URI path versioning under the `/api` prefix. Version 1 is the
+current version; for example, the root endpoint is available at
+`GET /api/v1`. Requests to unversioned paths or versions without a controller
+return `404`. The API does not redirect unversioned requests.
+
+Add a separately versioned controller when introducing a breaking change (for
+example, `@Controller({ path: 'resource', version: '2' })`). Keep the previous
+version available during its deprecation window.
+
+To mark a version deprecated, set `DEPRECATED_API_VERSIONS` to a comma-separated
+list of version numbers without the `v` prefix (for example,
+`DEPRECATED_API_VERSIONS=1`). Requests to those versions receive
+`Deprecation: true` and generate a warning log. No version is deprecated by
+default.
+
+Provide at least **6 months' notice** from enabling deprecation before removing
+that version. Communicate the successor version and removal date when the
+deprecation starts.
+
 ## Project setup
 
 ```bash
@@ -57,28 +78,6 @@ $ npm run test:e2e
 $ npm run test:cov
 ```
 
-## Docker development
-
-Copy `.env.example` to `.env`, then start the backend, PostgreSQL, and Redis:
-
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-The backend is available at `http://localhost:3000`; its container health check uses `GET /api/v1/health`. Source files are mounted for hot reload. Stop the stack with `docker compose down` and remove its data volumes with `docker compose down -v` when a clean database is needed.
-
-To build and run the production image:
-
-```bash
-docker build --target production -t skillsync-backend .
-docker run --env-file .env -p 3000:3000 skillsync-backend
-```
-
-## Demo data
-
-Set `SEED_DEMO_DATA=true` for development startup, or run `npm run seed:demo` after configuring the database. The command creates five mentors and five mentees with deterministic demo emails such as `demo_mentor_1@example.com` and `demo_mentee_1@example.com`. It is idempotent and never removes existing users.
-
 ## Deployment
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
@@ -92,24 +91,6 @@ $ mau deploy
 
 With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
 
-## Observability
-
-CORS origins, credentials, and preflight behavior are documented in [docs/cors.md](docs/cors.md).
-Production secrets, proxy trust, Helmet, secure cookies, and rate limits are covered in [docs/production-hardening.md](docs/production-hardening.md).
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
 ## Resources
 
 Check out a few resources that may come in handy when working with NestJS:
@@ -118,7 +99,6 @@ Check out a few resources that may come in handy when working with NestJS:
 - For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
 - To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
 - Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observer](https://observer.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
 - Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
 - Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
 - To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
@@ -137,8 +117,3 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 ## License
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
-Corrected outdated configuration properties and environment variables.
-​Clarified unit and integration testing commands for continuous integration suites.
-​Standardized system logging levels and status codes for error tracking.
-​Strengthened security protocols for authorization tokens and headers.
-​Fixed structural formatting inconsistencies across system README files.
