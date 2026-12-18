@@ -41,6 +41,7 @@ export class User {
   @IsEmail()
   email: string | null;
 
+  @Index('IDX_users_display_name')
   @Column({ type: 'varchar', length: 50, nullable: true })
   @IsOptional()
   @IsString()
@@ -88,6 +89,7 @@ export class User {
   @Column({ type: 'timestamptz', nullable: true })
   lastLoginAt: Date | null;
 
+  @Index('IDX_users_deleted_at')
   @DeleteDateColumn({ type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
 }

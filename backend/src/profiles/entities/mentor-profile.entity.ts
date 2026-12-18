@@ -1,13 +1,21 @@
 import {
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   Entity,
+  Index,
   JoinColumn,
   OneToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
+
+export enum VerificationMethod {
+  Email = 'email',
+  Id = 'id',
+  Credential = 'credential',
+}
 
 @Entity('mentor_profiles')
 export class MentorProfile {
@@ -21,21 +29,50 @@ export class MentorProfile {
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ type: 'text' })
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  avatarUrl: string | null;
+
+  @Column({ type: 'text', default: '' })
   bio: string;
 
-  @Column({ type: 'simple-array' })
-  skills: string[];
-
-  @Column({ type: 'numeric', precision: 10, scale: 2 })
-  hourlyRate: string;
+  @Column({ type: 'simple-array', nullable: true })
+  skills: string[] | null;
 
   @Column({ type: 'simple-array', nullable: true })
   expertise: string[] | null;
+
+  @Column({ type: 'numeric', precision: 10, scale: 2, default: 0 })
+  hourlyRate: string;
+
+  @Column({ type: 'numeric', precision: 3, scale: 2, default: 0 })
+  averageRating: string;
+
+  @Column({ type: 'int', default: 0 })
+  totalSessions: number;
+
+  @Index()
+  @Column({ type: 'boolean', default: false })
+  isVerified: boolean;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  verifiedBy: string | null;
+
+  /** Internal only; never exposed publicly. */
+  @Column({ type: 'text', nullable: true })
+  verificationNotes: string | null;
+
+  @Column({ type: 'simple-array', nullable: true })
+  verificationMethods: VerificationMethod[] | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt: Date;
+
+  @DeleteDateColumn({ type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
 }

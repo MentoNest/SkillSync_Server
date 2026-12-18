@@ -1,4 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { AccountModule } from './account/account.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ApiDeprecationMiddleware } from './api-deprecation.middleware';
@@ -10,6 +11,8 @@ import { DatabaseModule } from './database/database.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { RedisModule } from './redis/redis.module';
 import { SeedModule } from './seed/seed.module';
+import { UsersModule } from './users/users.module';
+import { VerificationModule } from './verification/verification.module';
 
 @Module({
   imports: [
@@ -20,6 +23,9 @@ import { SeedModule } from './seed/seed.module';
     SeedModule,
     ThrottlerModule,
     ProfilesModule,
+    UsersModule,
+    VerificationModule,
+    AccountModule,
   ],
   controllers: [AppController],
   providers: [AppService],
