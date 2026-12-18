@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Patch, Query, ValidationPipe } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Patch,
+  Query,
+  UseGuards,
+  ValidationPipe,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { ActiveUserGuard } from '../status/active-user.guard';
 import { AuthUser, CurrentUser } from '../../common/auth/auth-user';
 import { ChangeUsernameDto, UsernameAvailabilityQuery } from './username.dto';
 import { UsernameService } from './username.service';
@@ -14,8 +24,8 @@ export class UsernameController {
     return this.usernames.isAvailable(query.username);
   }
 
-  /** Expects an upstream JWT guard to populate `req.user`. */
   @Patch()
+  @UseGuards(JwtAuthGuard, ActiveUserGuard)
   change(@Body(pipe) dto: ChangeUsernameDto, @CurrentUser() user: AuthUser) {
     return this.usernames.change(user.id, dto.username);
   }

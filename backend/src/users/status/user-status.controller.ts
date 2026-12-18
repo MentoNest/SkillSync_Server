@@ -9,7 +9,9 @@ import {
 } from '@nestjs/common';
 import { IsEnum } from 'class-validator';
 import { AuthUser, CurrentUser } from '../../common/auth/auth-user';
-import { Roles, RolesGuard } from '../../common/auth/roles.guard';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
+import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserStatus } from '../enums/user-status.enum';
 import { UserStatusService } from './user-status.service';
 
@@ -18,9 +20,9 @@ export class ChangeStatusDto {
   status: UserStatus;
 }
 
-/** Expects an upstream JWT guard to populate `req.user`. */
+/** Authenticated with the JWT guard; admin routes also require the `admin` role. */
 @Controller({ path: 'admin/users', version: '1' })
-@UseGuards(RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class UserStatusController {
   constructor(private readonly statuses: UserStatusService) {}
 

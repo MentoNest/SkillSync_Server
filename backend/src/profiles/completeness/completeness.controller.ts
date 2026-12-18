@@ -8,7 +8,10 @@ import {
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
 import { AuthUser, CurrentUser } from '../../common/auth/auth-user';
-import { Roles, RolesGuard } from '../../common/auth/roles.guard';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
+import { Roles } from '../../auth/decorators/roles.decorator';
+import { ActiveUserGuard } from '../../users/status/active-user.guard';
 import { ProfileCompletenessService } from './completeness.service';
 import { ProfileType } from './completeness.calculator';
 
@@ -43,13 +46,14 @@ const pipe = new ValidationPipe({
   transform: true,
 });
 
-/** Expects an upstream JWT guard to populate `req.user`. */
+/** Authenticated with the JWT guard; admin routes also require the `admin` role. */
 @Controller({ version: '1' })
-@UseGuards(RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 export class CompletenessController {
   constructor(private readonly completeness: ProfileCompletenessService) {}
 
   @Get('user/profile/completeness')
+  @UseGuards(ActiveUserGuard)
   mine(@Query(pipe) query: CompletenessQuery, @CurrentUser() user: AuthUser) {
     return this.completeness.forUser(user.id, query.profileType);
   }

@@ -1,9 +1,10 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { MenteeProfile } from '../profiles/entities/mentee-profile.entity';
-import { MentorProfile } from '../profiles/entities/mentor-profile.entity';
+import { AuthModule } from '../auth/auth.module';
 import { CompletenessController } from '../profiles/completeness/completeness.controller';
 import { ProfileCompletenessService } from '../profiles/completeness/completeness.service';
+import { MenteeProfile } from '../profiles/entities/mentee-profile.entity';
+import { MentorProfile } from '../profiles/entities/mentor-profile.entity';
 import { Role } from './entities/role.entity';
 import { User } from './entities/user.entity';
 import { ActiveUserGuard } from './status/active-user.guard';
@@ -17,9 +18,12 @@ import { UserSuspension } from './suspension/user-suspension.entity';
 import { ProfileIdentifierPipe } from './username/profile-identifier.pipe';
 import { UsernameController } from './username/username.controller';
 import { UsernameService } from './username/username.service';
+import { UsersController } from './users.controller';
+import { UsersSearchService } from './users-search.service';
 
 @Module({
   imports: [
+    AuthModule,
     TypeOrmModule.forFeature([
       User,
       Role,
@@ -29,12 +33,14 @@ import { UsernameService } from './username/username.service';
     ]),
   ],
   controllers: [
+    UsersController,
     UserStatusController,
     SuspensionController,
     UsernameController,
     CompletenessController,
   ],
   providers: [
+    UsersSearchService,
     SessionInvalidationService,
     ActiveUserGuard,
     UserStatusService,

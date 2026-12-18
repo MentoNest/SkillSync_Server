@@ -12,17 +12,13 @@ export class AddUsernameAndDisplayName1797552300000 implements MigrationInterfac
     await queryRunner.query(
       `ALTER TABLE "users" ADD "usernameChangedAt" TIMESTAMP WITH TIME ZONE`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "users" ADD "displayName" character varying(50)`,
-    );
-    // Backfill the default display name (wallet prefix) for existing users.
+    // "displayName" already exists (CreateUsersAndProfiles); backfill the default display name (wallet prefix) for existing users.
     await queryRunner.query(
       `UPDATE "users" SET "displayName" = left("walletAddress", 8) WHERE "displayName" IS NULL`,
     );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "users" DROP COLUMN "displayName"`);
     await queryRunner.query(`ALTER TABLE "users" DROP COLUMN "usernameChangedAt"`);
     await queryRunner.query(`ALTER TABLE "users" DROP CONSTRAINT "UQ_users_username"`);
     await queryRunner.query(`ALTER TABLE "users" DROP COLUMN "username"`);

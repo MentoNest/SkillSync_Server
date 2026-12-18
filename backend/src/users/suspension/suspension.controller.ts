@@ -11,13 +11,15 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { AuthUser, CurrentUser } from '../../common/auth/auth-user';
-import { Roles, RolesGuard } from '../../common/auth/roles.guard';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
+import { Roles } from '../../auth/decorators/roles.decorator';
 import { SuspendUserDto } from './suspension.dto';
 import { SuspensionService } from './suspension.service';
 
-/** Expects an upstream JWT guard to populate `req.user`. */
+/** Authenticated with the JWT guard; admin routes also require the `admin` role. */
 @Controller({ path: 'admin/users', version: '1' })
-@UseGuards(RolesGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('admin')
 export class SuspensionController {
   constructor(private readonly suspensions: SuspensionService) {}
