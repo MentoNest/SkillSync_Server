@@ -2,6 +2,7 @@ export interface JwtPayload {
   sub: string;
   wallet: string;
   roles: string[];
+  type: 'access' | 'refresh';
   jti?: string;
   iat?: number;
   exp?: number;
@@ -19,3 +20,10 @@ export type AuthErrorCode =
   | 'invalid_token'
   | 'token_expired'
   | 'token_revoked';
+
+export interface TokenPair {
+  accessToken: string;
+  refreshToken: string;
+  tokenType: 'Bearer';
+  expiresIn: number;
+}

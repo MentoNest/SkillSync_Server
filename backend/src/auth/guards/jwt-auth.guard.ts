@@ -1,26 +1,21 @@
-import {
-  CanActivate,
-  ExecutionContext,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
-import { AuthErrorCode, AuthUser, JwtPayload } from '../auth.types';
+import {
+  AppUnauthorizedException,
+  ErrorCode,
+} from '../../common/exceptions/app.exceptions';
+import { AuthUser } from '../auth.types';
 import { OPTIONAL_AUTH_KEY } from '../decorators/optional-auth.decorator';
+import { JwtStrategy } from '../strategies/jwt.strategy';
 import { TokenBlacklistService } from '../token-blacklist.service';
 
 export type AuthenticatedRequest = Request & { user?: AuthUser };
 
-function reject(code: AuthErrorCode, message: string): never {
-  throw new UnauthorizedException({ message, error: 'Unauthorized', code });
-}
-
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(
-    private readonly jwt: JwtService,
+    private readonly strategy: JwtStrategy,
     private readonly blacklist: TokenBlacklistService,
     private readonly reflector: Reflector,
   ) {}
@@ -35,6 +30,7 @@ export class JwtAuthGuard implements CanActivate {
     try {
       request.user = await this.authenticate(request);
     } catch (error) {
+      // Optional routes treat a missing or bad token as an anonymous caller.
       if (!optional) throw error;
       request.user = undefined;
     }
@@ -42,29 +38,20 @@ export class JwtAuthGuard implements CanActivate {
   }
 
   private async authenticate(request: Request): Promise<AuthUser> {
-    const [scheme, token] = (request.headers.authorization ?? '').split(' ');
-    if (scheme?.toLowerCase() !== 'bearer' || !token) {
-      reject('missing_token', 'Missing bearer token');
+    const token = this.strategy.extractToken(request.headers.authorization);
+    if (!token) {
+      throw new AppUnauthorizedException(
+        'Missing bearer token',
+        ErrorCode.MissingToken,
+      );
     }
-
-    let payload: JwtPayload;
-    try {
-      payload = await this.jwt.verifyAsync<JwtPayload>(token);
-    } catch (error) {
-      if (error instanceof Error && error.name === 'TokenExpiredError') {
-        reject('token_expired', 'Token has expired');
-      }
-      reject('invalid_token', 'Invalid token');
-    }
-
+    const payload = await this.strategy.verify(token, 'access');
     if (payload.jti && (await this.blacklist.isRevoked(payload.jti))) {
-      reject('token_revoked', 'Token has been revoked');
+      throw new AppUnauthorizedException(
+        'Token has been revoked',
+        ErrorCode.TokenRevoked,
+      );
     }
-    return {
-      id: payload.sub,
-      wallet: payload.wallet,
-      roles: payload.roles ?? [],
-      jti: payload.jti,
-    };
+    return this.strategy.toUser(payload);
   }
 }

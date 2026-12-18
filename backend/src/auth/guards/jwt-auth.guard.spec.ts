@@ -1,11 +1,18 @@
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
+import { JwtStrategy } from '../strategies/jwt.strategy';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
 describe('JwtAuthGuard', () => {
   const jwt = new JwtService({ secret: 'secret' });
-  const claims = { sub: 'u1', wallet: 'GABC', roles: ['mentor'], jti: 'jti-1' };
+  const claims = {
+    sub: 'u1',
+    wallet: 'GABC',
+    roles: ['mentor'],
+    jti: 'jti-1',
+    type: 'access',
+  };
 
   function setup(authorization?: string, optional = false, revoked = false) {
     const request: Record<string, unknown> = {
@@ -19,7 +26,7 @@ describe('JwtAuthGuard', () => {
     const blacklist = { isRevoked: jest.fn().mockResolvedValue(revoked) };
     const reflector = { getAllAndOverride: jest.fn().mockReturnValue(optional) };
     const guard = new JwtAuthGuard(
-      jwt,
+      new JwtStrategy(jwt),
       blacklist as never,
       reflector as unknown as Reflector,
     );
