@@ -1,95 +1,203 @@
 #![no_std]
 
-/// The `no_std` crate has no `String`/`format!` in scope, which the error
-/// `Display` tests need. `std` is only linked into test builds; the contract
-/// WASM itself stays `no_std`.
-#[cfg(test)]
-extern crate std;
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
+    String, Vec, vec,
+};
 
-mod admin;
-mod dispute;
-mod errors;
-mod events;
-mod fee;
-mod oracle;
-mod session;
-mod storage;
-mod token;
-mod upgrade;
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum ContractError {
+    AlreadyInitialized = 1,
+    NotInitialized = 2,
+    Unauthorized = 200,
+    NotAdmin = 201,
+    NotBuyer = 202,
+    NotSeller = 203,
+    SessionNotFound = 300,
+    DuplicateSessionId = 301,
+    InvalidSessionState = 302,
+    SessionAlreadyCompleted = 303,
+    SessionAlreadyApproved = 304,
+    SessionAlreadyRefunded = 305,
+    SessionInDispute = 306,
+    InvalidAmount = 400,
+    Overflow = 402,
+    InvalidSplit = 500,
+    DisputeAlreadyOpen = 501,
+    DisputeNotOpen = 502,
+    ReentrancyDetected = 700,
+    SessionExpired = 701,
+}
 
-#[cfg(test)]
-mod testutil;
-#[cfg(test)]
-mod tests;
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionStatus {
+    Locked,
+    Completed,
+    Disputed,
+    Approved,
+    Refunded,
+    Resolved,
+}
 
-pub use admin::initialize;
-pub use fee::{get_platform_fee, set_platform_fee};
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Session {
+    pub buyer: Address,
+    pub seller: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub status: SessionStatus,
+    pub created_at: u32,
+    pub expires_at: u32,
+}
 
-use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, String};
+#[contracttype]
+#[derive(Clone)]
+enum DataKey {
+    Admin,
+    Treasury,
+    Initialized,
+    MaxDuration,
+    Reentrancy,
+    Session(Bytes),
+}
 
-use errors::ContractError;
+const DEFAULT_MAX_DURATION: u32 = 30_000;
+const FEE_BPS: i128 = 200;
 
-/// SkillSync escrow contract.
-///
-/// Provides:
-/// - One-time initialization with admin and treasury addresses.
-/// - Platform fee management (basis points, 0–1000).
-/// - Escrow session lifecycle (lock, complete, approve, refund).
-/// - Dispute opening and admin resolution.
-/// - Admin-scheduled WASM upgrades.
-/// - Price oracle reads with an admin-published fallback.
-/// - Any SEP-41 token, one per session.
+fn require_initialized(env: &Env) -> Result<(), ContractError> {
+    if !env.storage().instance().has(&DataKey::Initialized) {
+        return Err(ContractError::NotInitialized);
+    }
+    Ok(())
+}
+
+fn read_admin(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Admin)
+}
+
+fn require_admin(env: &Env, caller: &Address) -> Result<Address, ContractError> {
+    require_initialized(env)?;
+    let admin = read_admin(env).ok_or(ContractError::NotInitialized)?;
+    if caller != &admin {
+        return Err(ContractError::NotAdmin);
+    }
+    caller.require_auth();
+    Ok(admin)
+}
+
+fn max_duration(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MaxDuration)
+        .unwrap_or(DEFAULT_MAX_DURATION)
+}
+
+fn get_session(env: &Env, id: &Bytes) -> Result<Session, ContractError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Session(id.clone()))
+        .ok_or(ContractError::SessionNotFound)
+}
+
+fn put_session(env: &Env, id: &Bytes, session: &Session) {
+    env.storage().persistent().set(&DataKey::Session(id.clone()), session);
+}
+
+fn ensure_not_expired(session: &Session, ledger: u32) -> Result<(), ContractError> {
+    if ledger > session.expires_at {
+        return Err(ContractError::SessionExpired);
+    }
+    Ok(())
+}
+
+struct ReentrancyGuard<'a> {
+    env: &'a Env,
+}
+
+impl<'a> ReentrancyGuard<'a> {
+    fn enter(env: &'a Env) -> Result<Self, ContractError> {
+        if env.storage().instance().get(&DataKey::Reentrancy).unwrap_or(false) {
+            return Err(ContractError::ReentrancyDetected);
+        }
+        env.storage().instance().set(&DataKey::Reentrancy, &true);
+        Ok(Self { env })
+    }
+}
+
+impl Drop for ReentrancyGuard<'_> {
+    fn drop(&mut self) {
+        self.env.storage().instance().set(&DataKey::Reentrancy, &false);
+    }
+}
+
+fn payout(env: &Env, token_addr: &Address, to: &Address, amount: i128) {
+    if amount > 0 {
+        token::Client::new(env, token_addr).transfer(&env.current_contract_address(), to, &amount);
+    }
+}
+
+fn fee_for(amount: i128) -> Result<i128, ContractError> {
+    amount
+        .checked_mul(FEE_BPS)
+        .and_then(|v| v.checked_div(10_000))
+        .ok_or(ContractError::Overflow)
+}
+
 #[contract]
 pub struct SkillSyncContract;
 
 #[contractimpl]
 impl SkillSyncContract {
-    /// Initialize the contract. Can only be called once by the deployer.
-    ///
-    /// # Arguments
-    /// * `admin`    - The admin address that will govern the contract.
-    /// * `treasury` - The treasury address that receives platform fees.
-    ///
-    /// # Errors
-    /// Returns [`ContractError::AlreadyInitialized`] if called more than once.
-    pub fn initialize(env: Env, admin: Address, treasury: Address) -> Result<(), ContractError> {
-        admin::initialize(&env, admin, treasury)
+    pub fn hello(env: Env, to: String) -> Vec<String> {
+        vec![&env, String::from_str(&env, "Hello"), to]
     }
 
-    /// Set the platform fee in basis points (admin only).
-    ///
-    /// # Arguments
-    /// * `caller`  - Must be the stored admin address.
-    /// * `new_fee_bps` - Fee in basis points (0–1000, i.e. 0%–10%).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    /// - [`ContractError::FeeTooHigh`] if `new_fee_bps` > 1000.
-    pub fn set_platform_fee(
+    pub fn initialize(env: Env, admin: Address, treasury: Address) -> Result<(), ContractError> {
+        if env.storage().instance().has(&DataKey::Initialized) {
+            return Err(ContractError::AlreadyInitialized);
+        }
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage().instance().set(&DataKey::Treasury, &treasury);
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxDuration, &DEFAULT_MAX_DURATION);
+        env.storage().instance().set(&DataKey::Initialized, &true);
+        env.events()
+            .publish((symbol_short!("init"), admin, treasury), ());
+        Ok(())
+    }
+
+    pub fn get_admin(env: Env) -> Option<Address> {
+        read_admin(&env)
+    }
+
+    pub fn get_treasury(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Treasury)
+    }
+
+    pub fn set_max_session_duration(
         env: Env,
         caller: Address,
-        new_fee_bps: u32,
+        max_duration_ledgers: u32,
     ) -> Result<(), ContractError> {
-        fee::set_platform_fee(&env, caller, new_fee_bps)
+        require_admin(&env, &caller)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::MaxDuration, &max_duration_ledgers);
+        env.events()
+            .publish((symbol_short!("max_dur"),), max_duration_ledgers);
+        Ok(())
     }
 
-    /// Return the current platform fee in basis points.
-    pub fn get_platform_fee(env: Env) -> u32 {
-        fee::get_platform_fee(&env)
+    pub fn get_max_session_duration(env: Env) -> u32 {
+        max_duration(&env)
     }
 
-    /// Escrow `amount` of `token_address` between a buyer and seller,
-    /// creating a `Locked` session.
-    ///
-    /// The funds are pulled with the token's own `transfer_from`, so the
-    /// buyer must have approved this contract an allowance first. The token
-    /// is fixed for the life of the session: a session holds exactly one
-    /// token, so it can never be settled in a mixture.
-    ///
-    /// # Errors
-    /// - [`ContractError::InvalidAmount`] if `amount` is not positive.
-    /// - [`ContractError::DuplicateSessionId`] if the ID is taken.
-    /// - [`ContractError::TokenTransferFailed`] if the pull fails.
     pub fn lock_funds(
         env: Env,
         session_id: Bytes,
@@ -98,260 +206,225 @@ impl SkillSyncContract {
         amount: i128,
         token_address: Address,
     ) -> Result<(), ContractError> {
-        session::lock_funds(&env, session_id, buyer, seller, amount, token_address)
+        require_initialized(&env)?;
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Session(session_id.clone()))
+        {
+            return Err(ContractError::DuplicateSessionId);
+        }
+        buyer.require_auth();
+        token::Client::new(&env, &token_address).transfer(
+            &buyer,
+            &env.current_contract_address(),
+            &amount,
+        );
+        let created_at = env.ledger().sequence();
+        let session = Session {
+            buyer: buyer.clone(),
+            seller: seller.clone(),
+            token: token_address.clone(),
+            amount,
+            status: SessionStatus::Locked,
+            created_at,
+            expires_at: created_at.saturating_add(max_duration(&env)),
+        };
+        put_session(&env, &session_id, &session);
+        env.events().publish(
+            (symbol_short!("lock"), session_id),
+            (buyer, seller, token_address, amount),
+        );
+        Ok(())
     }
 
-    /// Seller marks the session as complete, opening the dispute window.
-    ///
-    /// # Errors
-    /// - [`ContractError::SessionNotFound`] if the session does not exist.
-    /// - [`ContractError::NotSeller`] if `caller` is not the session's seller.
-    /// - [`ContractError::SessionAlreadyCompleted`] if already completed.
-    /// - [`ContractError::SessionInDispute`] if a dispute is open.
-    /// - [`ContractError::InvalidSessionState`] for any other state.
     pub fn complete_session(
         env: Env,
         session_id: Bytes,
         caller: Address,
     ) -> Result<(), ContractError> {
-        session::complete_session(&env, session_id, caller)
+        require_initialized(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if caller != s.seller {
+            return Err(ContractError::NotSeller);
+        }
+        caller.require_auth();
+        ensure_not_expired(&s, env.ledger().sequence())?;
+        match s.status {
+            SessionStatus::Locked => {}
+            SessionStatus::Completed => return Err(ContractError::SessionAlreadyCompleted),
+            SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
+            _ => return Err(ContractError::InvalidSessionState),
+        }
+        s.status = SessionStatus::Completed;
+        put_session(&env, &session_id, &s);
+        env.events()
+            .publish((symbol_short!("complete"), session_id), caller);
+        Ok(())
     }
 
-    /// Buyer approves a completed session, releasing funds to the seller
-    /// minus the platform fee.
-    ///
-    /// # Errors
-    /// - [`ContractError::SessionNotFound`] if the session does not exist.
-    /// - [`ContractError::NotBuyer`] if `caller` is not the session's buyer.
-    /// - [`ContractError::SessionAlreadyApproved`] if already approved.
-    /// - [`ContractError::SessionInDispute`] if a dispute is open.
-    /// - [`ContractError::InvalidSessionState`] for any other state.
     pub fn approve_session(
         env: Env,
         session_id: Bytes,
         caller: Address,
     ) -> Result<(), ContractError> {
-        session::approve_session(&env, session_id, caller)
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if caller != s.buyer {
+            return Err(ContractError::NotBuyer);
+        }
+        caller.require_auth();
+        ensure_not_expired(&s, env.ledger().sequence())?;
+        match s.status {
+            SessionStatus::Completed => {}
+            SessionStatus::Approved => return Err(ContractError::SessionAlreadyApproved),
+            SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
+            _ => return Err(ContractError::InvalidSessionState),
+        }
+        let fee = fee_for(s.amount)?;
+        let seller_amount = s.amount.checked_sub(fee).ok_or(ContractError::Overflow)?;
+        let treasury: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Treasury)
+            .ok_or(ContractError::NotInitialized)?;
+        payout(&env, &s.token, &s.seller, seller_amount);
+        payout(&env, &s.token, &treasury, fee);
+        s.status = SessionStatus::Approved;
+        put_session(&env, &session_id, &s);
+        env.events().publish(
+            (symbol_short!("approve"), session_id),
+            (s.seller, seller_amount, fee),
+        );
+        Ok(())
     }
 
-    /// Allows the buyer to request a refund before the session is
-    /// completed. Full amount returned, no fee deducted.
-    ///
-    /// # Errors
-    /// - [`ContractError::SessionNotFound`] if the session does not exist.
-    /// - [`ContractError::NotBuyer`] if `caller` is not the session's buyer.
-    /// - [`ContractError::SessionAlreadyRefunded`] if already refunded.
-    /// - [`ContractError::SessionInDispute`] if a dispute is open.
-    /// - [`ContractError::InvalidSessionState`] for any other state.
     pub fn refund_session(
         env: Env,
         session_id: Bytes,
         caller: Address,
     ) -> Result<(), ContractError> {
-        session::refund_session(&env, session_id, caller)
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if caller != s.buyer {
+            return Err(ContractError::NotBuyer);
+        }
+        caller.require_auth();
+        match s.status {
+            SessionStatus::Locked => {}
+            SessionStatus::Refunded => return Err(ContractError::SessionAlreadyRefunded),
+            SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
+            _ => return Err(ContractError::InvalidSessionState),
+        }
+        payout(&env, &s.token, &s.buyer, s.amount);
+        s.status = SessionStatus::Refunded;
+        put_session(&env, &session_id, &s);
+        env.events()
+            .publish((symbol_short!("refund"), session_id), (s.buyer, s.amount));
+        Ok(())
     }
 
-    /// Opens a dispute on a Completed or Locked session. Callable by
-    /// either the buyer or seller. See the `dispute` module.
-    ///
-    /// # Errors
-    /// - [`ContractError::SessionNotFound`] if the session does not exist.
-    /// - [`ContractError::Unauthorized`] if `caller` is not a participant.
-    /// - [`ContractError::DisputeAlreadyOpen`] if a dispute is already open.
-    /// - [`ContractError::InvalidSessionState`] for any other state.
+    pub fn cancel_expired_session(env: Env, session_id: Bytes) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if s.status != SessionStatus::Locked {
+            return Err(ContractError::InvalidSessionState);
+        }
+        if env.ledger().sequence() <= s.expires_at {
+            return Err(ContractError::InvalidSessionState);
+        }
+        payout(&env, &s.token, &s.buyer, s.amount);
+        s.status = SessionStatus::Refunded;
+        put_session(&env, &session_id, &s);
+        env.events().publish(
+            (symbol_short!("expired"), session_id),
+            (s.buyer.clone(), s.amount),
+        );
+        Ok(())
+    }
+
     pub fn open_dispute(
         env: Env,
         session_id: Bytes,
         caller: Address,
         reason: String,
     ) -> Result<(), ContractError> {
-        dispute::open_dispute(&env, session_id, caller, reason)
+        require_initialized(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if caller != s.buyer && caller != s.seller {
+            return Err(ContractError::Unauthorized);
+        }
+        caller.require_auth();
+        match s.status {
+            SessionStatus::Locked | SessionStatus::Completed => {}
+            SessionStatus::Disputed => return Err(ContractError::DisputeAlreadyOpen),
+            _ => return Err(ContractError::InvalidSessionState),
+        }
+        s.status = SessionStatus::Disputed;
+        put_session(&env, &session_id, &s);
+        env.events()
+            .publish((symbol_short!("dispute"), session_id), (caller, reason));
+        Ok(())
     }
 
-    /// Stage `new_hash` as the WASM to upgrade to on the next
-    /// [`execute_upgrade`] call (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    /// - [`ContractError::InvalidWasmHash`] if `new_hash` is all zeroes.
-    pub fn stage_upgrade(
-        env: Env,
-        caller: Address,
-        new_hash: BytesN<32>,
-    ) -> Result<(), ContractError> {
-        upgrade::stage_upgrade(&env, caller, new_hash)
-    }
-
-    /// Apply the hash staged by [`stage_upgrade`] to the running contract
-    /// (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    /// - [`ContractError::InvalidWasmHash`] if no hash has been staged.
-    /// - [`ContractError::UpgradeFailed`] if the deployer rejects the upgrade.
-    pub fn execute_upgrade(env: Env, caller: Address) -> Result<(), ContractError> {
-        upgrade::execute_upgrade(&env, caller)
-    }
-
-    /// The WASM hash staged for the next upgrade, if any.
-    pub fn get_staged_wasm_hash(env: Env) -> Option<BytesN<32>> {
-        upgrade::get_staged_wasm_hash(&env)
-    }
-
-    /// Discard any staged WASM hash (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn cancel_upgrade(env: Env, caller: Address) -> Result<(), ContractError> {
-        upgrade::cancel_upgrade(&env, caller)
-    }
-
-    /// Point the contract at an oracle contract to read prices from
-    /// (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn set_oracle(env: Env, caller: Address, oracle_id: Address) -> Result<(), ContractError> {
-        oracle::set_oracle(&env, caller, oracle_id)
-    }
-
-    /// Stop reading prices from an oracle (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn clear_oracle(env: Env, caller: Address) -> Result<(), ContractError> {
-        oracle::clear_oracle(&env, caller)
-    }
-
-    /// The configured oracle, if any.
-    pub fn get_oracle(env: Env) -> Option<Address> {
-        oracle::get_oracle(&env)
-    }
-
-    /// Publish an admin fallback price for `asset`, used whenever the oracle
-    /// is unset, unreachable, or too stale to trust (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    /// - [`ContractError::InvalidAmount`] if `price` is not positive.
-    pub fn set_admin_price(
-        env: Env,
-        caller: Address,
-        asset: BytesN<32>,
-        price: i128,
-    ) -> Result<(), ContractError> {
-        oracle::set_admin_price(&env, caller, asset, price)
-    }
-
-    /// Remove the admin fallback price for `asset` (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn clear_admin_price(
-        env: Env,
-        caller: Address,
-        asset: BytesN<32>,
-    ) -> Result<(), ContractError> {
-        oracle::clear_admin_price(&env, caller, asset)
-    }
-
-    /// The admin fallback price for `asset`, if one is published.
-    pub fn get_admin_price(env: Env, asset: BytesN<32>) -> Option<oracle::AdminPrice> {
-        oracle::get_admin_price(&env, asset)
-    }
-
-    /// The price of one whole unit of `asset`, from the oracle when it is
-    /// reachable and fresh enough, otherwise from the admin fallback.
-    ///
-    /// # Errors
-    /// [`ContractError::PriceUnavailable`] when neither source has a usable
-    /// price.
-    pub fn get_price(env: Env, asset: BytesN<32>) -> Result<i128, ContractError> {
-        oracle::get_price(&env, asset)
-    }
-
-    /// Convert `base_amount` of the settlement asset into `asset` units at
-    /// the current price.
-    ///
-    /// # Errors
-    /// - [`ContractError::InvalidAmount`] for a non-positive amount or price.
-    /// - [`ContractError::PriceUnavailable`] when no usable price exists.
-    /// - [`ContractError::Overflow`] if the multiplication overflows.
-    pub fn quote(env: Env, asset: BytesN<32>, base_amount: i128) -> Result<i128, ContractError> {
-        oracle::quote(&env, asset, base_amount)
-    }
-
-    /// Pin the token the platform fee is settled in (admin only).
-    ///
-    /// The fee is always taken in the token a session escrows, because that is
-    /// the only token the contract holds. Pinning a token therefore sets the
-    /// currency for sessions escrowed in it; for a session in a different
-    /// token the fee stays where it is and a `FeeTokenMismatch` event says so.
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn set_fee_token(env: Env, caller: Address, fee_token: Address) -> Result<(), ContractError> {
-        token::set_fee_token(&env, caller, fee_token)
-    }
-
-    /// Go back to settling the fee in whatever the session escrows (admin only).
-    ///
-    /// # Errors
-    /// - [`ContractError::NotAdmin`] if caller is not the admin.
-    pub fn clear_fee_token(env: Env, caller: Address) -> Result<(), ContractError> {
-        token::clear_fee_token(&env, caller)
-    }
-
-    /// The token the platform fee is settled in, if the admin has pinned one.
-    pub fn get_fee_token(env: Env) -> Option<Address> {
-        token::get_fee_token(&env)
-    }
-
-    /// Configure max session lifetime in ledgers (admin only).
-    pub fn set_max_session_duration(
-        env: Env,
-        caller: Address,
-        max_duration_ledgers: u32,
-    ) -> Result<(), ContractError> {
-        admin::set_max_session_duration(&env, caller, max_duration_ledgers)
-    }
-
-    /// Return the maximum session lifetime in ledgers.
-    pub fn get_max_session_duration(env: Env) -> u32 {
-        admin::get_max_session_duration(&env)
-    }
-
-    /// Cancel an expired locked session and refund the buyer in full.
-    pub fn cancel_expired_session(env: Env, session_id: Bytes) -> Result<(), ContractError> {
-        session::cancel_expired_session(&env, session_id)
-    }
-
-    /// Admin splits the escrowed amount between buyer and seller to settle
-    /// an open dispute. Returns `(buyer_payout, seller_payout, total_fee)`,
-    /// each net of the platform fee.
-    ///
-    /// # Errors
-    /// - [`ContractError::SessionNotFound`] if the session does not exist.
-    /// - [`ContractError::DisputeNotOpen`] if no dispute is open.
-    /// - [`ContractError::InvalidSplit`] if the shares are negative or do not
-    ///   sum to the session amount.
-    /// - [`ContractError::FeeTooHigh`] if `fee_bps` exceeds 1000.
-    /// - [`ContractError::Overflow`] if the split or fee arithmetic overflows.
     pub fn resolve_dispute(
         env: Env,
         session_id: Bytes,
-        admin: Address,
+        caller: Address,
         buyer_share: i128,
         seller_share: i128,
-        fee_bps: u32,
-    ) -> Result<(i128, i128, i128), ContractError> {
-        dispute::resolve_dispute(
-            &env,
-            session_id,
-            admin,
-            buyer_share,
-            seller_share,
-            fee_bps,
-        )
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        require_admin(&env, &caller)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if s.status != SessionStatus::Disputed {
+            return Err(ContractError::DisputeNotOpen);
+        }
+        if buyer_share < 0
+            || seller_share < 0
+            || buyer_share.checked_add(seller_share) != Some(s.amount)
+        {
+            return Err(ContractError::InvalidSplit);
+        }
+        let buyer_fee = fee_for(buyer_share)?;
+        let seller_fee = fee_for(seller_share)?;
+        let buyer_payout = buyer_share
+            .checked_sub(buyer_fee)
+            .ok_or(ContractError::Overflow)?;
+        let seller_payout = seller_share
+            .checked_sub(seller_fee)
+            .ok_or(ContractError::Overflow)?;
+        let total_fee = buyer_fee
+            .checked_add(seller_fee)
+            .ok_or(ContractError::Overflow)?;
+        let treasury: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Treasury)
+            .ok_or(ContractError::NotInitialized)?;
+        payout(&env, &s.token, &s.buyer, buyer_payout);
+        payout(&env, &s.token, &s.seller, seller_payout);
+        payout(&env, &s.token, &treasury, total_fee);
+        s.status = SessionStatus::Resolved;
+        put_session(&env, &session_id, &s);
+        env.events().publish(
+            (symbol_short!("resolved"), session_id),
+            (buyer_payout, seller_payout, total_fee),
+        );
+        Ok(())
+    }
+
+    pub fn get_session(env: Env, session_id: Bytes) -> Result<Session, ContractError> {
+        get_session(&env, &session_id)
     }
 }
+
+#[cfg(test)]
+mod test;
