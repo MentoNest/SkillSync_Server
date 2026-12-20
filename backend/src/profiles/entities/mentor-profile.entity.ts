@@ -25,6 +25,7 @@ export enum VerificationMethod {
 
 @Entity('mentor_profiles')
 @Index('IDX_mentor_profiles_featured', ['isFeatured', 'featuredOrder'])
+@Index('IDX_mentor_profiles_verified_rating', ['isVerified', 'averageRating'])
 export class MentorProfile {
   @PrimaryGeneratedColumn('uuid')
   id: string;
