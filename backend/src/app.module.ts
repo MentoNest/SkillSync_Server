@@ -9,7 +9,10 @@ import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { PaginationModule } from './common/pagination/pagination.module';
 import { ThrottlerModule } from './common/throttler/throttler.module';
 import { DatabaseModule } from './database/database.module';
+import { HealthModule } from './health/health.module';
 import { MentorsModule } from './mentors/mentors.module';
+import { MetricsMiddleware } from './metrics/metrics.middleware';
+import { MetricsModule } from './metrics/metrics.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { RedisModule } from './redis/redis.module';
 import { SeedModule } from './seed/seed.module';
@@ -30,6 +33,8 @@ import { VerificationModule } from './verification/verification.module';
     VerificationModule,
     AccountModule,
     MentorsModule,
+    HealthModule,
+    MetricsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
@@ -37,7 +42,7 @@ import { VerificationModule } from './verification/verification.module';
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply(RequestIdMiddleware, ApiDeprecationMiddleware)
+      .apply(RequestIdMiddleware, ApiDeprecationMiddleware, MetricsMiddleware)
       .forRoutes('*');
   }
 }
