@@ -276,6 +276,11 @@ fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
         .ok_or(ContractError::Overflow)
 }
 
+#[soroban_sdk::contractevent(topics = ["PlatformFeeUpdated"])]
+pub struct PlatformFeeUpdated {
+    pub fee_bps: u32,
+}
+
 #[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
 pub struct DisputeOpened {
     #[topic]
@@ -327,13 +332,14 @@ impl SkillSyncContract {
         if bps > 1000 {
             return Err(ContractError::InvalidAmount);
         }
-        env.storage().instance().set(&DataKey::FeeBps, &bps);
+        env.storage().persistent().set(&DataKey::FeeBps, &bps);
+        PlatformFeeUpdated { fee_bps: bps }.publish(&env);
         Ok(())
     }
 
     pub fn get_platform_fee(env: Env) -> u32 {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::FeeBps)
             .unwrap_or(DEFAULT_FEE_BPS)
     }
