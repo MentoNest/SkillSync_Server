@@ -2,7 +2,7 @@
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, token, vec, Address, Bytes,
-    Env, String, Vec,
+    BytesN, Env, String, Vec,
 };
 
 #[contracterror]
@@ -202,17 +202,6 @@ fn session_id_bytes(env: &Env, id: &BytesN<32>) -> Bytes {
     Bytes::from_array(env, &id.to_array())
 }
 
-fn dispute_window(env: &Env) -> u64 {
-    env.storage()
-        .instance()
-        .get(&DataKey::DisputeWindow)
-        .unwrap_or(DEFAULT_DISPUTE_WINDOW)
-}
-
-fn event(env: &Env, name: &str) -> Symbol {
-    Symbol::new(env, name)
-}
-
 fn ensure_not_expired(session: &Session, ledger: u32) -> Result<(), ContractError> {
     if ledger > session.expires_at {
         return Err(ContractError::SessionExpired);
@@ -280,17 +269,34 @@ fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
 pub struct DisputeOpened {
     #[topic]
     pub session_id: Bytes,
-    pub caller: Address,
+    pub opened_by: Address,
     pub reason: String,
+    pub timestamp: u64,
 }
 
 #[soroban_sdk::contractevent(topics = ["DisputeResolved"])]
 pub struct DisputeResolved {
     #[topic]
     pub session_id: Bytes,
-    pub buyer_payout: i128,
-    pub seller_payout: i128,
-    pub total_fee: i128,
+    pub resolver: Address,
+    pub buyer_share: i128,
+    pub seller_share: i128,
+    pub fee: i128,
+    pub timestamp: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["PlatformFeeUpdated"])]
+pub struct PlatformFeeUpdated {
+    pub old_fee_bps: u32,
+    pub new_fee_bps: u32,
+    pub updated_by: Address,
+}
+
+#[soroban_sdk::contractevent(topics = ["TreasuryUpdated"])]
+pub struct TreasuryUpdated {
+    pub old_treasury: Address,
+    pub new_treasury: Address,
+    pub updated_by: Address,
 }
 
 #[contract]
@@ -327,7 +333,14 @@ impl SkillSyncContract {
         if bps > 1000 {
             return Err(ContractError::InvalidAmount);
         }
+        let old_fee_bps = Self::get_platform_fee(env.clone());
         env.storage().instance().set(&DataKey::FeeBps, &bps);
+        PlatformFeeUpdated {
+            old_fee_bps,
+            new_fee_bps: bps,
+            updated_by: caller,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -348,7 +361,18 @@ impl SkillSyncContract {
 
     pub fn set_treasury(env: Env, caller: Address, treasury: Address) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
+        let old_treasury: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Treasury)
+            .ok_or(ContractError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
+        TreasuryUpdated {
+            old_treasury,
+            new_treasury: treasury,
+            updated_by: caller,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -649,8 +673,9 @@ impl SkillSyncContract {
         put_session(&env, &session_id, &s);
         DisputeOpened {
             session_id,
-            caller,
+            opened_by: caller,
             reason,
+            timestamp: env.ledger().timestamp(),
         }
         .publish(&env);
         Ok(())
@@ -700,34 +725,13 @@ impl SkillSyncContract {
         put_session(&env, &session_id, &s);
         DisputeResolved {
             session_id,
-            buyer_payout,
-            seller_payout,
-            total_fee,
+            resolver: caller,
+            buyer_share: buyer_payout,
+            seller_share: seller_payout,
+            fee: total_fee,
+            timestamp: s.dispute_resolved_at,
         }
         .publish(&env);
-        Ok(())
-    }
-
-    /// Automatically refund a completed session left past its dispute window.
-    pub fn auto_refund(env: Env, session_id: Bytes) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        let _guard = ReentrancyGuard::enter(&env)?;
-        let mut s = get_session(&env, &session_id)?;
-        if s.status != SessionStatus::Completed {
-            return Err(ContractError::InvalidSessionState);
-        }
-        let deadline = s.completed_at.saturating_add(dispute_window(&env));
-        if env.ledger().timestamp() <= deadline {
-            return Err(ContractError::DisputeWindowNotPassed);
-        }
-        // Full refund: no fee is deducted on this path.
-        payout(&env, &s.token, &s.buyer, s.amount);
-        s.status = SessionStatus::Refunded;
-        put_session(&env, &session_id, &s);
-        env.events().publish(
-            (event(&env, "AutoRefundExecuted"), session_id),
-            (s.buyer, s.amount),
-        );
         Ok(())
     }
 
