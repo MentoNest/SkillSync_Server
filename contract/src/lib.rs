@@ -40,6 +40,12 @@ pub struct Initialized {
     pub dispute_window: u32,
 }
 
+#[soroban_sdk::contractevent(topics = ["TreasuryUpdated"])]
+pub struct TreasuryUpdated {
+    #[topic]
+    pub treasury: Address,
+}
+
 #[soroban_sdk::contractevent(topics = ["FundsLocked"])]
 pub struct FundsLocked {
     #[topic]
@@ -355,6 +361,7 @@ impl SkillSyncContract {
     pub fn set_treasury(env: Env, caller: Address, treasury: Address) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
+        TreasuryUpdated { treasury }.publish(&env);
         Ok(())
     }
 
