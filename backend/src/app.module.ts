@@ -11,6 +11,7 @@ import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { PaginationModule } from './common/pagination/pagination.module';
 import { ThrottlerModule } from './common/throttler/throttler.module';
 import { DatabaseModule } from './database/database.module';
+import { HealthModule } from './health/health.module';
 import { MentorsModule } from './mentors/mentors.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { ProfilesModule } from './profiles/profiles.module';
@@ -45,7 +46,7 @@ import { VerificationModule } from './verification/verification.module';
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply(RequestIdMiddleware, ApiDeprecationMiddleware)
+      .apply(RequestIdMiddleware, ApiDeprecationMiddleware, MetricsMiddleware)
       .forRoutes('*');
   }
 }

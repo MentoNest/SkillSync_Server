@@ -99,6 +99,19 @@ export class AuthService {
     return this.issueTokens(user);
   }
 
+  /** Revokes the presented access token until its natural expiry. */
+  async logout(userId: string, jti?: string, iat?: number): Promise<void> {
+    if (jti) {
+      const issuedAt = iat ?? Math.floor(Date.now() / 1000);
+      const ttl = Math.max(
+        1,
+        issuedAt + ACCESS_TOKEN_TTL_SECONDS - Math.floor(Date.now() / 1000),
+      );
+      await this.redis.set(`auth:blacklist:${jti}`, '1', ttl);
+    }
+    await this.audit.record({ action: 'auth.logout', actorId: userId });
+  }
+
   private async verifyAndLoadUser(
     dto: LoginDto,
     raw: string | null,
