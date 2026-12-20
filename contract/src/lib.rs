@@ -32,6 +32,26 @@ pub enum ContractError {
     DisputeWindowNotPassed = 702,
 }
 
+#[soroban_sdk::contractevent(topics = ["Initialized"])]
+pub struct Initialized {
+    #[topic]
+    pub admin: Address,
+    pub treasury: Address,
+    pub dispute_window: u32,
+}
+
+#[soroban_sdk::contractevent(topics = ["FundsLocked"])]
+pub struct FundsLocked {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub seller: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+    pub token: Address,
+    pub expires_at: u32,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionStatus {
@@ -293,8 +313,12 @@ impl SkillSyncContract {
             .instance()
             .set(&DataKey::MaxDuration, &DEFAULT_MAX_DURATION);
         env.storage().instance().set(&DataKey::Initialized, &true);
-        env.events()
-            .publish((symbol_short!("init"), admin, treasury), ());
+        Initialized {
+            admin,
+            treasury,
+            dispute_window: DISPUTE_WINDOW,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -320,6 +344,22 @@ impl SkillSyncContract {
 
     pub fn get_treasury(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::Treasury)
+    }
+
+    pub fn set_treasury(env: Env, caller: Address, treasury: Address) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        env.storage().instance().set(&DataKey::Treasury, &treasury);
+        Ok(())
+    }
+
+    pub fn upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: soroban_sdk::BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        env.deployer().update_current_contract_wasm(wasm_hash);
+        Ok(())
     }
 
     pub fn set_max_session_duration(
@@ -378,10 +418,16 @@ impl SkillSyncContract {
             expires_at: env.ledger().sequence().saturating_add(max_duration(&env)),
         };
         put_session(&env, &session_id, &session);
-        env.events().publish(
-            (event(&env, "FundsLocked"), session_id),
-            (buyer, seller, token_address, amount),
-        );
+        FundsLocked {
+            session_id,
+            buyer,
+            seller,
+            amount,
+            timestamp: env.ledger().timestamp(),
+            token: token_address,
+            expires_at: session.expires_at,
+        }
+        .publish(&env);
         Ok(())
     }
 
