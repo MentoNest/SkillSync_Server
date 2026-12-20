@@ -5,12 +5,13 @@ import { AppModule } from './app.module';
 import { createCorsOptions } from './config/cors';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ResponseInterceptor } from './common/response/response.interceptor';
+import { setupGracefulShutdown } from './common/shutdown/graceful-shutdown';
 import { createValidationPipe } from './common/validation/validation.pipe';
 
 async function bootstrap() {
   const env = validateEnvironment(process.env);
   const app = await NestFactory.create(AppModule);
-  app.enableCors(createCorsOptions(process.env));
+  setupGracefulShutdown(app);
   app.setGlobalPrefix('api');
   app.enableVersioning({ type: VersioningType.URI });
   app.useGlobalPipes(createValidationPipe());
