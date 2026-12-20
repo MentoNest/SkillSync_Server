@@ -98,6 +98,7 @@ enum DataKey {
     Session(Bytes),
     Completion(Bytes),
     FeeBps,
+    WasmHash,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -130,6 +131,12 @@ pub struct SessionRefunded {
     pub buyer: Address,
     pub amount: i128,
     pub timestamp: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["ContractUpgraded"])]
+pub struct ContractUpgraded {
+    pub old_wasm_hash: soroban_sdk::BytesN<32>,
+    pub new_wasm_hash: soroban_sdk::BytesN<32>,
 }
 
 #[soroban_sdk::contractevent(topics = ["AutoRefundExecuted"])]
@@ -368,10 +375,24 @@ impl SkillSyncContract {
     pub fn upgrade(
         env: Env,
         caller: Address,
-        wasm_hash: soroban_sdk::BytesN<32>,
+        new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
-        env.deployer().update_current_contract_wasm(wasm_hash);
+        let old_wasm_hash = env
+            .storage()
+            .instance()
+            .get(&DataKey::WasmHash)
+            .unwrap_or_else(|| soroban_sdk::BytesN::from_array(&env, &[0; 32]));
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::WasmHash, &new_wasm_hash);
+        ContractUpgraded {
+            old_wasm_hash,
+            new_wasm_hash,
+        }
+        .publish(&env);
         Ok(())
     }
 
