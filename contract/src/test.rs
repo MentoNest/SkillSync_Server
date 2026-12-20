@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use soroban_sdk::testutils::{Address as _, Events as _};
 use soroban_sdk::{vec, Address, Env, String};
 
 #[test]
@@ -29,14 +30,13 @@ fn initialize_sets_admin_treasury_and_default_duration() {
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
     let treasury = Address::generate(&env);
-    let events_before = env.events().all().len();
 
     client.initialize(&admin, &treasury);
 
+    assert_eq!(env.events().all().events().len(), 1);
     assert_eq!(client.get_admin(), Some(admin));
     assert_eq!(client.get_treasury(), Some(treasury));
     assert_eq!(client.get_max_session_duration(), DEFAULT_MAX_DURATION);
-    assert_eq!(env.events().all().len(), events_before + 1);
 }
 
 #[test]
@@ -66,4 +66,18 @@ fn initialize_requires_admin_authorization() {
     let treasury = Address::generate(&env);
 
     client.initialize(&admin, &treasury);
+}
+
+#[test]
+fn capped_fee_handles_the_largest_token_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin, &Address::generate(&env));
+    client.set_platform_fee(&admin, &1_000);
+    env.as_contract(&id, || {
+        assert_eq!(fee_for(&env, i128::MAX), Ok(i128::MAX / 10));
+    });
 }

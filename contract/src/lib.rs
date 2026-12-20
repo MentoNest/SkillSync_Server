@@ -1,8 +1,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes,
-    BytesN, Env, String, Symbol, Vec, vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, vec, Address, Bytes,
+    Env, String, Vec,
 };
 
 #[contracterror]
@@ -70,11 +70,47 @@ enum DataKey {
     Reentrancy,
     DisputeWindow,
     Session(Bytes),
+    Completion(Bytes),
+    FeeBps,
+}
+
+// Keep completion metadata separate so existing Session records remain readable.
+pub const DISPUTE_WINDOW: u32 = 1_000;
+
+#[soroban_sdk::contractevent(topics = ["SessionRefunded"])]
+pub struct SessionRefunded {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["AutoRefundExecuted"])]
+pub struct AutoRefundExecuted {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub amount: i128,
+    pub completed_at: u64,
+    pub refunded_at: u64,
+}
+
+fn refund(env: &Env, id: &Bytes, s: &mut Session) {
+    payout(env, &s.token, &s.buyer, s.amount);
+    s.status = SessionStatus::Refunded;
+    put_session(env, id, s);
+    SessionRefunded {
+        session_id: id.clone(),
+        buyer: s.buyer.clone(),
+        amount: s.amount,
+        timestamp: env.ledger().timestamp(),
+    }
+    .publish(env);
 }
 
 const DEFAULT_MAX_DURATION: u32 = 30_000;
-const DEFAULT_DISPUTE_WINDOW: u64 = 86_400;
-const FEE_BPS: i128 = 200;
+const DEFAULT_FEE_BPS: u32 = 200;
 
 fn require_initialized(env: &Env) -> Result<(), ContractError> {
     if !env.storage().instance().has(&DataKey::Initialized) {
@@ -112,7 +148,9 @@ fn get_session(env: &Env, id: &Bytes) -> Result<Session, ContractError> {
 }
 
 fn put_session(env: &Env, id: &Bytes, session: &Session) {
-    env.storage().persistent().set(&DataKey::Session(id.clone()), session);
+    env.storage()
+        .persistent()
+        .set(&DataKey::Session(id.clone()), session);
 }
 
 /// Helper requested by the storage-mapping issue: save a session under its id.
@@ -159,7 +197,12 @@ struct ReentrancyGuard<'a> {
 
 impl<'a> ReentrancyGuard<'a> {
     fn enter(env: &'a Env) -> Result<Self, ContractError> {
-        if env.storage().instance().get(&DataKey::Reentrancy).unwrap_or(false) {
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Reentrancy)
+            .unwrap_or(false)
+        {
             return Err(ContractError::ReentrancyDetected);
         }
         env.storage().instance().set(&DataKey::Reentrancy, &true);
@@ -169,7 +212,10 @@ impl<'a> ReentrancyGuard<'a> {
 
 impl Drop for ReentrancyGuard<'_> {
     fn drop(&mut self) {
-        self.env.storage().instance().set(&DataKey::Reentrancy, &false);
+        self.env
+            .storage()
+            .instance()
+            .set(&DataKey::Reentrancy, &false);
     }
 }
 
@@ -179,11 +225,32 @@ fn payout(env: &Env, token_addr: &Address, to: &Address, amount: i128) {
     }
 }
 
-fn fee_for(amount: i128) -> Result<i128, ContractError> {
-    amount
-        .checked_mul(FEE_BPS)
-        .and_then(|v| v.checked_div(10_000))
+fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
+    let rate = i128::from(SkillSyncContract::get_platform_fee(env.clone()));
+    // Split before multiplication to avoid overflowing at i128::MAX.
+    let whole = (amount / 10_000)
+        .checked_mul(rate)
+        .ok_or(ContractError::Overflow)?;
+    whole
+        .checked_add((amount % 10_000) * rate / 10_000)
         .ok_or(ContractError::Overflow)
+}
+
+#[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
+pub struct DisputeOpened {
+    #[topic]
+    pub session_id: Bytes,
+    pub caller: Address,
+    pub reason: String,
+}
+
+#[soroban_sdk::contractevent(topics = ["DisputeResolved"])]
+pub struct DisputeResolved {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer_payout: i128,
+    pub seller_payout: i128,
+    pub total_fee: i128,
 }
 
 #[contract]
@@ -209,6 +276,22 @@ impl SkillSyncContract {
         env.events()
             .publish((symbol_short!("init"), admin, treasury), ());
         Ok(())
+    }
+
+    pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        if bps > 1000 {
+            return Err(ContractError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::FeeBps, &bps);
+        Ok(())
+    }
+
+    pub fn get_platform_fee(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::FeeBps)
+            .unwrap_or(DEFAULT_FEE_BPS)
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
@@ -315,7 +398,10 @@ impl SkillSyncContract {
             _ => return Err(ContractError::InvalidSessionState),
         }
         s.status = SessionStatus::Completed;
-        s.completed_at = env.ledger().timestamp();
+        env.storage().persistent().set(
+            &DataKey::Completion(session_id.clone()),
+            &(env.ledger().sequence(), env.ledger().timestamp()),
+        );
         put_session(&env, &session_id, &s);
         env.events().publish(
             (event(&env, "SessionCompleted"), session_id),
@@ -354,7 +440,7 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
-        let fee = fee_for(s.amount)?;
+        let fee = fee_for(&env, s.amount)?;
         let seller_amount = s.amount.checked_sub(fee).ok_or(ContractError::Overflow)?;
         let treasury: Address = env
             .storage()
@@ -363,6 +449,9 @@ impl SkillSyncContract {
             .ok_or(ContractError::NotInitialized)?;
         payout(&env, &s.token, &s.seller, seller_amount);
         payout(&env, &s.token, &treasury, fee);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Approved;
         put_session(&env, &session_id, &s);
         env.events().publish(
@@ -401,14 +490,37 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
-        // Full amount is returned to the buyer; no fee is deducted here.
-        payout(&env, &s.token, &s.buyer, s.amount);
-        s.status = SessionStatus::Refunded;
-        put_session(&env, &session_id, &s);
-        env.events().publish(
-            (event(&env, "SessionRefunded"), session_id),
-            (s.buyer, s.amount),
-        );
+        refund(&env, &session_id, &mut s);
+        Ok(())
+    }
+
+    /// Anyone can trigger a full refund after the last ledger of the dispute window.
+    pub fn auto_refund(env: Env, session_id: Bytes) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if s.status != SessionStatus::Completed {
+            return Err(ContractError::InvalidSessionState);
+        }
+        let key = DataKey::Completion(session_id.clone());
+        let (ledger, completed_at): (u32, u64) = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(ContractError::InvalidSessionState)?;
+        if env.ledger().sequence().saturating_sub(ledger) <= DISPUTE_WINDOW {
+            return Err(ContractError::InvalidSessionState);
+        }
+        refund(&env, &session_id, &mut s);
+        env.storage().persistent().remove(&key);
+        AutoRefundExecuted {
+            session_id,
+            buyer: s.buyer,
+            amount: s.amount,
+            completed_at,
+            refunded_at: env.ledger().timestamp(),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -433,13 +545,9 @@ impl SkillSyncContract {
         if env.ledger().sequence() <= s.expires_at {
             return Err(ContractError::InvalidSessionState);
         }
-        payout(&env, &s.token, &s.buyer, s.amount);
-        s.status = SessionStatus::Refunded;
-        put_session(&env, &session_id, &s);
-        env.events().publish(
-            (symbol_short!("expired"), session_id),
-            (s.buyer.clone(), s.amount),
-        );
+        refund(&env, &session_id, &mut s);
+        env.events()
+            .publish((symbol_short!("expired"), session_id), (s.buyer, s.amount));
         Ok(())
     }
 
@@ -460,10 +568,17 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::DisputeAlreadyOpen),
             _ => return Err(ContractError::InvalidSessionState),
         }
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
-        env.events()
-            .publish((symbol_short!("dispute"), session_id), (caller, reason));
+        DisputeOpened {
+            session_id,
+            caller,
+            reason,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -487,8 +602,8 @@ impl SkillSyncContract {
         {
             return Err(ContractError::InvalidSplit);
         }
-        let buyer_fee = fee_for(buyer_share)?;
-        let seller_fee = fee_for(seller_share)?;
+        let buyer_fee = fee_for(&env, buyer_share)?;
+        let seller_fee = fee_for(&env, seller_share)?;
         let buyer_payout = buyer_share
             .checked_sub(buyer_fee)
             .ok_or(ContractError::Overflow)?;
@@ -509,10 +624,13 @@ impl SkillSyncContract {
         s.status = SessionStatus::Resolved;
         s.dispute_resolved_at = env.ledger().timestamp();
         put_session(&env, &session_id, &s);
-        env.events().publish(
-            (event(&env, "DisputeResolved"), session_id),
-            (buyer_payout, seller_payout, total_fee),
-        );
+        DisputeResolved {
+            session_id,
+            buyer_payout,
+            seller_payout,
+            total_fee,
+        }
+        .publish(&env);
         Ok(())
     }
 
