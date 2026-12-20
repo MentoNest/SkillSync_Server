@@ -64,6 +64,7 @@ enum DataKey {
     Reentrancy,
     Session(Bytes),
     Completion(Bytes),
+    FeeBps,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -102,7 +103,7 @@ fn refund(env: &Env, id: &Bytes, s: &mut Session) {
 }
 
 const DEFAULT_MAX_DURATION: u32 = 30_000;
-const FEE_BPS: i128 = 200;
+const DEFAULT_FEE_BPS: u32 = 200;
 
 fn require_initialized(env: &Env) -> Result<(), ContractError> {
     if !env.storage().instance().has(&DataKey::Initialized) {
@@ -186,10 +187,14 @@ fn payout(env: &Env, token_addr: &Address, to: &Address, amount: i128) {
     }
 }
 
-fn fee_for(amount: i128) -> Result<i128, ContractError> {
-    amount
-        .checked_mul(FEE_BPS)
-        .and_then(|v| v.checked_div(10_000))
+fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
+    let rate = i128::from(SkillSyncContract::get_platform_fee(env.clone()));
+    // Split before multiplication to avoid overflowing at i128::MAX.
+    let whole = (amount / 10_000)
+        .checked_mul(rate)
+        .ok_or(ContractError::Overflow)?;
+    whole
+        .checked_add((amount % 10_000) * rate / 10_000)
         .ok_or(ContractError::Overflow)
 }
 
@@ -216,6 +221,22 @@ impl SkillSyncContract {
         env.events()
             .publish((symbol_short!("init"), admin, treasury), ());
         Ok(())
+    }
+
+    pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        if bps > 1000 {
+            return Err(ContractError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::FeeBps, &bps);
+        Ok(())
+    }
+
+    pub fn get_platform_fee(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::FeeBps)
+            .unwrap_or(DEFAULT_FEE_BPS)
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
@@ -335,7 +356,7 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
-        let fee = fee_for(s.amount)?;
+        let fee = fee_for(&env, s.amount)?;
         let seller_amount = s.amount.checked_sub(fee).ok_or(ContractError::Overflow)?;
         let treasury: Address = env
             .storage()
@@ -471,8 +492,8 @@ impl SkillSyncContract {
         {
             return Err(ContractError::InvalidSplit);
         }
-        let buyer_fee = fee_for(buyer_share)?;
-        let seller_fee = fee_for(seller_share)?;
+        let buyer_fee = fee_for(&env, buyer_share)?;
+        let seller_fee = fee_for(&env, seller_share)?;
         let buyer_payout = buyer_share
             .checked_sub(buyer_fee)
             .ok_or(ContractError::Overflow)?;
