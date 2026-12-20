@@ -40,6 +40,12 @@ pub struct Initialized {
     pub dispute_window: u32,
 }
 
+#[soroban_sdk::contractevent(topics = ["TreasuryUpdated"])]
+pub struct TreasuryUpdated {
+    #[topic]
+    pub treasury: Address,
+}
+
 #[soroban_sdk::contractevent(topics = ["FundsLocked"])]
 pub struct FundsLocked {
     #[topic]
@@ -92,6 +98,7 @@ enum DataKey {
     Session(Bytes),
     Completion(Bytes),
     FeeBps,
+    WasmHash,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -124,6 +131,12 @@ pub struct SessionRefunded {
     pub buyer: Address,
     pub amount: i128,
     pub timestamp: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["ContractUpgraded"])]
+pub struct ContractUpgraded {
+    pub old_wasm_hash: soroban_sdk::BytesN<32>,
+    pub new_wasm_hash: soroban_sdk::BytesN<32>,
 }
 
 #[soroban_sdk::contractevent(topics = ["AutoRefundExecuted"])]
@@ -265,6 +278,11 @@ fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
         .ok_or(ContractError::Overflow)
 }
 
+#[soroban_sdk::contractevent(topics = ["PlatformFeeUpdated"])]
+pub struct PlatformFeeUpdated {
+    pub fee_bps: u32,
+}
+
 #[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
 pub struct DisputeOpened {
     #[topic]
@@ -333,20 +351,14 @@ impl SkillSyncContract {
         if bps > 1000 {
             return Err(ContractError::InvalidAmount);
         }
-        let old_fee_bps = Self::get_platform_fee(env.clone());
-        env.storage().instance().set(&DataKey::FeeBps, &bps);
-        PlatformFeeUpdated {
-            old_fee_bps,
-            new_fee_bps: bps,
-            updated_by: caller,
-        }
-        .publish(&env);
+        env.storage().persistent().set(&DataKey::FeeBps, &bps);
+        PlatformFeeUpdated { fee_bps: bps }.publish(&env);
         Ok(())
     }
 
     pub fn get_platform_fee(env: Env) -> u32 {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::FeeBps)
             .unwrap_or(DEFAULT_FEE_BPS)
     }
@@ -367,22 +379,31 @@ impl SkillSyncContract {
             .get(&DataKey::Treasury)
             .ok_or(ContractError::NotInitialized)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
-        TreasuryUpdated {
-            old_treasury,
-            new_treasury: treasury,
-            updated_by: caller,
-        }
-        .publish(&env);
+        TreasuryUpdated { treasury }.publish(&env);
         Ok(())
     }
 
     pub fn upgrade(
         env: Env,
         caller: Address,
-        wasm_hash: soroban_sdk::BytesN<32>,
+        new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
-        env.deployer().update_current_contract_wasm(wasm_hash);
+        let old_wasm_hash = env
+            .storage()
+            .instance()
+            .get(&DataKey::WasmHash)
+            .unwrap_or_else(|| soroban_sdk::BytesN::from_array(&env, &[0; 32]));
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::WasmHash, &new_wasm_hash);
+        ContractUpgraded {
+            old_wasm_hash,
+            new_wasm_hash,
+        }
+        .publish(&env);
         Ok(())
     }
 
