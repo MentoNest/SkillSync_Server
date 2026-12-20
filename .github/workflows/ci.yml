@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend lint, test and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: skillsync
+          POSTGRES_PASSWORD: skillsync
+          POSTGRES_DB: skillsync
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U skillsync -d skillsync"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      PORT: 3000
+      DATABASE_URL: postgresql://skillsync:skillsync@localhost:5432/skillsync
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-jwt-signing-key-0123456789-abcdefghijklmnopqrstuvwxyz
+      JWT_ACCESS_TTL_SECONDS: 900
+      JWT_REFRESH_TTL_SECONDS: 604800
+      NONCE_TTL_SECONDS: 300
+      STELLAR_NETWORK: testnet
+      DB_SYNCHRONIZE: "true"
+      DB_MIGRATIONS_RUN: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test -- --runInBand --coverage
+      - name: E2E tests
+        run: npm run test:e2e -- --runInBand
+      - name: Build
+        run: npm run build
+
+  contract:
+    name: Contract format, lint and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contract
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --locked -- --nocapture
+      - name: Build
+        run: cargo build --release --locked
