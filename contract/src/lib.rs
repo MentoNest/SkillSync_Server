@@ -63,6 +63,42 @@ enum DataKey {
     MaxDuration,
     Reentrancy,
     Session(Bytes),
+    Completion(Bytes),
+}
+
+// Keep completion metadata separate so existing Session records remain readable.
+pub const DISPUTE_WINDOW: u32 = 1_000;
+
+#[soroban_sdk::contractevent(topics = ["SessionRefunded"])]
+pub struct SessionRefunded {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["AutoRefundExecuted"])]
+pub struct AutoRefundExecuted {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub amount: i128,
+    pub completed_at: u64,
+    pub refunded_at: u64,
+}
+
+fn refund(env: &Env, id: &Bytes, s: &mut Session) {
+    payout(env, &s.token, &s.buyer, s.amount);
+    s.status = SessionStatus::Refunded;
+    put_session(env, id, s);
+    SessionRefunded {
+        session_id: id.clone(),
+        buyer: s.buyer.clone(),
+        amount: s.amount,
+        timestamp: env.ledger().timestamp(),
+    }
+    .publish(env);
 }
 
 const DEFAULT_MAX_DURATION: u32 = 30_000;
@@ -270,6 +306,10 @@ impl SkillSyncContract {
             _ => return Err(ContractError::InvalidSessionState),
         }
         s.status = SessionStatus::Completed;
+        env.storage().persistent().set(
+            &DataKey::Completion(session_id.clone()),
+            &(env.ledger().sequence(), env.ledger().timestamp()),
+        );
         put_session(&env, &session_id, &s);
         env.events()
             .publish((symbol_short!("complete"), session_id), caller);
@@ -304,6 +344,9 @@ impl SkillSyncContract {
             .ok_or(ContractError::NotInitialized)?;
         payout(&env, &s.token, &s.seller, seller_amount);
         payout(&env, &s.token, &treasury, fee);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Approved;
         put_session(&env, &session_id, &s);
         env.events().publish(
@@ -331,11 +374,37 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
-        payout(&env, &s.token, &s.buyer, s.amount);
-        s.status = SessionStatus::Refunded;
-        put_session(&env, &session_id, &s);
-        env.events()
-            .publish((symbol_short!("refund"), session_id), (s.buyer, s.amount));
+        refund(&env, &session_id, &mut s);
+        Ok(())
+    }
+
+    /// Anyone can trigger a full refund after the last ledger of the dispute window.
+    pub fn auto_refund(env: Env, session_id: Bytes) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if s.status != SessionStatus::Completed {
+            return Err(ContractError::InvalidSessionState);
+        }
+        let key = DataKey::Completion(session_id.clone());
+        let (ledger, completed_at): (u32, u64) = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(ContractError::InvalidSessionState)?;
+        if env.ledger().sequence().saturating_sub(ledger) <= DISPUTE_WINDOW {
+            return Err(ContractError::InvalidSessionState);
+        }
+        refund(&env, &session_id, &mut s);
+        env.storage().persistent().remove(&key);
+        AutoRefundExecuted {
+            session_id,
+            buyer: s.buyer,
+            amount: s.amount,
+            completed_at,
+            refunded_at: env.ledger().timestamp(),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -349,13 +418,9 @@ impl SkillSyncContract {
         if env.ledger().sequence() <= s.expires_at {
             return Err(ContractError::InvalidSessionState);
         }
-        payout(&env, &s.token, &s.buyer, s.amount);
-        s.status = SessionStatus::Refunded;
-        put_session(&env, &session_id, &s);
-        env.events().publish(
-            (symbol_short!("expired"), session_id),
-            (s.buyer.clone(), s.amount),
-        );
+        refund(&env, &session_id, &mut s);
+        env.events()
+            .publish((symbol_short!("expired"), session_id), (s.buyer, s.amount));
         Ok(())
     }
 
@@ -376,6 +441,9 @@ impl SkillSyncContract {
             SessionStatus::Disputed => return Err(ContractError::DisputeAlreadyOpen),
             _ => return Err(ContractError::InvalidSessionState),
         }
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
         env.events()
