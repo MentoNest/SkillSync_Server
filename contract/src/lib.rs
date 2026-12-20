@@ -77,6 +77,26 @@ enum DataKey {
 // Keep completion metadata separate so existing Session records remain readable.
 pub const DISPUTE_WINDOW: u32 = 1_000;
 
+#[soroban_sdk::contractevent(topics = ["SessionCompleted"])]
+pub struct SessionCompleted {
+    #[topic]
+    pub session_id: Bytes,
+    pub seller: Address,
+    pub completed_at: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["SessionApproved"])]
+pub struct SessionApproved {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer: Address,
+    pub seller: Address,
+    pub amount: i128,
+    pub fee: i128,
+    pub seller_amount: i128,
+    pub timestamp: u64,
+}
+
 #[soroban_sdk::contractevent(topics = ["SessionRefunded"])]
 pub struct SessionRefunded {
     #[topic]
@@ -403,10 +423,12 @@ impl SkillSyncContract {
             &(env.ledger().sequence(), env.ledger().timestamp()),
         );
         put_session(&env, &session_id, &s);
-        env.events().publish(
-            (event(&env, "SessionCompleted"), session_id),
-            (caller, s.completed_at),
-        );
+        SessionCompleted {
+            session_id,
+            seller: caller,
+            completed_at: env.ledger().timestamp(),
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -454,10 +476,16 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Approved;
         put_session(&env, &session_id, &s);
-        env.events().publish(
-            (event(&env, "SessionApproved"), session_id),
-            (s.seller, seller_amount, fee),
-        );
+        SessionApproved {
+            session_id,
+            buyer: s.buyer,
+            seller: s.seller,
+            amount: s.amount,
+            fee,
+            seller_amount,
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
         Ok(())
     }
 
