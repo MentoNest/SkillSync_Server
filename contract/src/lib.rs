@@ -142,6 +142,17 @@ fn ensure_not_expired(session: &Session, ledger: u32) -> Result<(), ContractErro
     Ok(())
 }
 
+/// Finalized ids cannot be used again by the state-changing session calls.
+fn ensure_not_finalized(session: &Session) -> Result<(), ContractError> {
+    match session.status {
+        SessionStatus::Completed
+        | SessionStatus::Approved
+        | SessionStatus::Refunded
+        | SessionStatus::Resolved => Err(ContractError::DuplicateSessionId),
+        _ => Ok(()),
+    }
+}
+
 struct ReentrancyGuard<'a> {
     env: &'a Env,
 }
@@ -292,6 +303,7 @@ impl SkillSyncContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.seller {
             return Err(ContractError::NotSeller);
         }
@@ -299,7 +311,6 @@ impl SkillSyncContract {
         ensure_not_expired(&s, env.ledger().sequence())?;
         match s.status {
             SessionStatus::Locked => {}
-            SessionStatus::Completed => return Err(ContractError::SessionAlreadyCompleted),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
@@ -332,6 +343,7 @@ impl SkillSyncContract {
         require_initialized(&env)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.buyer {
             return Err(ContractError::NotBuyer);
         }
@@ -339,7 +351,6 @@ impl SkillSyncContract {
         ensure_not_expired(&s, env.ledger().sequence())?;
         match s.status {
             SessionStatus::Completed => {}
-            SessionStatus::Approved => return Err(ContractError::SessionAlreadyApproved),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
@@ -380,13 +391,13 @@ impl SkillSyncContract {
         require_initialized(&env)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.buyer {
             return Err(ContractError::NotBuyer);
         }
         caller.require_auth();
         match s.status {
             SessionStatus::Locked => {}
-            SessionStatus::Refunded => return Err(ContractError::SessionAlreadyRefunded),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
