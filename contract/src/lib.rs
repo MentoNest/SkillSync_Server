@@ -29,6 +29,7 @@ pub enum ContractError {
     DisputeNotOpen = 502,
     ReentrancyDetected = 700,
     SessionExpired = 701,
+    DisputeWindowNotPassed = 702,
 }
 
 #[contracttype]
@@ -50,7 +51,12 @@ pub struct Session {
     pub token: Address,
     pub amount: i128,
     pub status: SessionStatus,
-    pub created_at: u32,
+    pub created_at: u64,
+    /// Ledger timestamp of completion; 0 until the seller completes.
+    pub completed_at: u64,
+    /// Ledger timestamp the dispute was resolved; 0 until resolution.
+    pub dispute_resolved_at: u64,
+    /// Ledger sequence at which the locked session expires.
     pub expires_at: u32,
 }
 
@@ -62,8 +68,10 @@ enum DataKey {
     Initialized,
     MaxDuration,
     Reentrancy,
+    DisputeWindow,
     Session(Bytes),
     Completion(Bytes),
+    FeeBps,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -122,7 +130,7 @@ fn refund(env: &Env, id: &Bytes, s: &mut Session) {
 }
 
 const DEFAULT_MAX_DURATION: u32 = 30_000;
-const FEE_BPS: i128 = 200;
+const DEFAULT_FEE_BPS: u32 = 200;
 
 fn require_initialized(env: &Env) -> Result<(), ContractError> {
     if !env.storage().instance().has(&DataKey::Initialized) {
@@ -165,11 +173,42 @@ fn put_session(env: &Env, id: &Bytes, session: &Session) {
         .set(&DataKey::Session(id.clone()), session);
 }
 
+/// Helper requested by the storage-mapping issue: save a session under its id.
+pub fn save_session(env: &Env, id: &Bytes, session: &Session) {
+    put_session(env, id, session);
+}
+
+fn session_id_bytes(env: &Env, id: &BytesN<32>) -> Bytes {
+    Bytes::from_array(env, &id.to_array())
+}
+
+fn dispute_window(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::DisputeWindow)
+        .unwrap_or(DEFAULT_DISPUTE_WINDOW)
+}
+
+fn event(env: &Env, name: &str) -> Symbol {
+    Symbol::new(env, name)
+}
+
 fn ensure_not_expired(session: &Session, ledger: u32) -> Result<(), ContractError> {
     if ledger > session.expires_at {
         return Err(ContractError::SessionExpired);
     }
     Ok(())
+}
+
+/// Finalized ids cannot be used again by the state-changing session calls.
+fn ensure_not_finalized(session: &Session) -> Result<(), ContractError> {
+    match session.status {
+        SessionStatus::Completed
+        | SessionStatus::Approved
+        | SessionStatus::Refunded
+        | SessionStatus::Resolved => Err(ContractError::DuplicateSessionId),
+        _ => Ok(()),
+    }
 }
 
 struct ReentrancyGuard<'a> {
@@ -206,11 +245,32 @@ fn payout(env: &Env, token_addr: &Address, to: &Address, amount: i128) {
     }
 }
 
-fn fee_for(amount: i128) -> Result<i128, ContractError> {
-    amount
-        .checked_mul(FEE_BPS)
-        .and_then(|v| v.checked_div(10_000))
+fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
+    let rate = i128::from(SkillSyncContract::get_platform_fee(env.clone()));
+    // Split before multiplication to avoid overflowing at i128::MAX.
+    let whole = (amount / 10_000)
+        .checked_mul(rate)
+        .ok_or(ContractError::Overflow)?;
+    whole
+        .checked_add((amount % 10_000) * rate / 10_000)
         .ok_or(ContractError::Overflow)
+}
+
+#[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
+pub struct DisputeOpened {
+    #[topic]
+    pub session_id: Bytes,
+    pub caller: Address,
+    pub reason: String,
+}
+
+#[soroban_sdk::contractevent(topics = ["DisputeResolved"])]
+pub struct DisputeResolved {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer_payout: i128,
+    pub seller_payout: i128,
+    pub total_fee: i128,
 }
 
 #[contract]
@@ -236,6 +296,22 @@ impl SkillSyncContract {
         env.events()
             .publish((symbol_short!("init"), admin, treasury), ());
         Ok(())
+    }
+
+    pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        if bps > 1000 {
+            return Err(ContractError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::FeeBps, &bps);
+        Ok(())
+    }
+
+    pub fn get_platform_fee(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::FeeBps)
+            .unwrap_or(DEFAULT_FEE_BPS)
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
@@ -289,7 +365,7 @@ impl SkillSyncContract {
             &env.current_contract_address(),
             &amount,
         );
-        let created_at = env.ledger().sequence();
+        let created_at = env.ledger().timestamp();
         let session = Session {
             buyer: buyer.clone(),
             seller: seller.clone(),
@@ -297,14 +373,30 @@ impl SkillSyncContract {
             amount,
             status: SessionStatus::Locked,
             created_at,
-            expires_at: created_at.saturating_add(max_duration(&env)),
+            completed_at: 0,
+            dispute_resolved_at: 0,
+            expires_at: env.ledger().sequence().saturating_add(max_duration(&env)),
         };
         put_session(&env, &session_id, &session);
         env.events().publish(
-            (symbol_short!("lock"), session_id),
+            (event(&env, "FundsLocked"), session_id),
             (buyer, seller, token_address, amount),
         );
         Ok(())
+    }
+
+    /// Issue-named wrapper for `lock_funds` taking a fixed 32-byte session id.
+    pub fn lock_funds_bytes32(
+        env: Env,
+        session_id: BytesN<32>,
+        buyer: Address,
+        seller: Address,
+        amount: i128,
+        token_address: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let id = session_id_bytes(&env, &session_id);
+        Self::lock_funds(env, id, buyer, seller, amount, token_address)
     }
 
     pub fn complete_session(
@@ -314,6 +406,7 @@ impl SkillSyncContract {
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.seller {
             return Err(ContractError::NotSeller);
         }
@@ -321,7 +414,6 @@ impl SkillSyncContract {
         ensure_not_expired(&s, env.ledger().sequence())?;
         match s.status {
             SessionStatus::Locked => {}
-            SessionStatus::Completed => return Err(ContractError::SessionAlreadyCompleted),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
@@ -340,6 +432,17 @@ impl SkillSyncContract {
         Ok(())
     }
 
+    /// Issue-named wrapper for `complete_session` taking a fixed 32-byte id.
+    pub fn complete_session_bytes32(
+        env: Env,
+        session_id: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let id = session_id_bytes(&env, &session_id);
+        let seller = get_session(&env, &id)?.seller;
+        Self::complete_session(env, id, seller)
+    }
+
     pub fn approve_session(
         env: Env,
         session_id: Bytes,
@@ -348,6 +451,7 @@ impl SkillSyncContract {
         require_initialized(&env)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.buyer {
             return Err(ContractError::NotBuyer);
         }
@@ -355,11 +459,10 @@ impl SkillSyncContract {
         ensure_not_expired(&s, env.ledger().sequence())?;
         match s.status {
             SessionStatus::Completed => {}
-            SessionStatus::Approved => return Err(ContractError::SessionAlreadyApproved),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
-        let fee = fee_for(s.amount)?;
+        let fee = fee_for(&env, s.amount)?;
         let seller_amount = s.amount.checked_sub(fee).ok_or(ContractError::Overflow)?;
         let treasury: Address = env
             .storage()
@@ -386,6 +489,17 @@ impl SkillSyncContract {
         Ok(())
     }
 
+    /// Issue-named wrapper for `approve_session` taking a fixed 32-byte id.
+    pub fn approve_session_bytes32(
+        env: Env,
+        session_id: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let id = session_id_bytes(&env, &session_id);
+        let buyer = get_session(&env, &id)?.buyer;
+        Self::approve_session(env, id, buyer)
+    }
+
     pub fn refund_session(
         env: Env,
         session_id: Bytes,
@@ -394,13 +508,13 @@ impl SkillSyncContract {
         require_initialized(&env)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
+        ensure_not_finalized(&s)?;
         if caller != s.buyer {
             return Err(ContractError::NotBuyer);
         }
         caller.require_auth();
         match s.status {
             SessionStatus::Locked => {}
-            SessionStatus::Refunded => return Err(ContractError::SessionAlreadyRefunded),
             SessionStatus::Disputed => return Err(ContractError::SessionInDispute),
             _ => return Err(ContractError::InvalidSessionState),
         }
@@ -436,6 +550,17 @@ impl SkillSyncContract {
         }
         .publish(&env);
         Ok(())
+    }
+
+    /// Issue-named wrapper for `refund_session` taking a fixed 32-byte id.
+    pub fn refund_session_bytes32(
+        env: Env,
+        session_id: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let id = session_id_bytes(&env, &session_id);
+        let buyer = get_session(&env, &id)?.buyer;
+        Self::refund_session(env, id, buyer)
     }
 
     pub fn cancel_expired_session(env: Env, session_id: Bytes) -> Result<(), ContractError> {
@@ -476,8 +601,12 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
-        env.events()
-            .publish((symbol_short!("dispute"), session_id), (caller, reason));
+        DisputeOpened {
+            session_id,
+            caller,
+            reason,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -501,8 +630,8 @@ impl SkillSyncContract {
         {
             return Err(ContractError::InvalidSplit);
         }
-        let buyer_fee = fee_for(buyer_share)?;
-        let seller_fee = fee_for(seller_share)?;
+        let buyer_fee = fee_for(&env, buyer_share)?;
+        let seller_fee = fee_for(&env, seller_share)?;
         let buyer_payout = buyer_share
             .checked_sub(buyer_fee)
             .ok_or(ContractError::Overflow)?;
@@ -521,16 +650,52 @@ impl SkillSyncContract {
         payout(&env, &s.token, &s.seller, seller_payout);
         payout(&env, &s.token, &treasury, total_fee);
         s.status = SessionStatus::Resolved;
+        s.dispute_resolved_at = env.ledger().timestamp();
+        put_session(&env, &session_id, &s);
+        DisputeResolved {
+            session_id,
+            buyer_payout,
+            seller_payout,
+            total_fee,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Automatically refund a completed session left past its dispute window.
+    pub fn auto_refund(env: Env, session_id: Bytes) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let _guard = ReentrancyGuard::enter(&env)?;
+        let mut s = get_session(&env, &session_id)?;
+        if s.status != SessionStatus::Completed {
+            return Err(ContractError::InvalidSessionState);
+        }
+        let deadline = s.completed_at.saturating_add(dispute_window(&env));
+        if env.ledger().timestamp() <= deadline {
+            return Err(ContractError::DisputeWindowNotPassed);
+        }
+        // Full refund: no fee is deducted on this path.
+        payout(&env, &s.token, &s.buyer, s.amount);
+        s.status = SessionStatus::Refunded;
         put_session(&env, &session_id, &s);
         env.events().publish(
-            (symbol_short!("resolved"), session_id),
-            (buyer_payout, seller_payout, total_fee),
+            (event(&env, "AutoRefundExecuted"), session_id),
+            (s.buyer, s.amount),
         );
         Ok(())
     }
 
+    pub fn auto_refund_bytes32(env: Env, session_id: BytesN<32>) -> Result<(), ContractError> {
+        let id = session_id_bytes(&env, &session_id);
+        Self::auto_refund(env, id)
+    }
+
     pub fn get_session(env: Env, session_id: Bytes) -> Result<Session, ContractError> {
         get_session(&env, &session_id)
+    }
+
+    pub fn get_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<Session, ContractError> {
+        get_session(&env, &session_id_bytes(&env, &session_id))
     }
 }
 
