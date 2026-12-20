@@ -28,6 +28,9 @@ import { defaultDisplayName } from '../username/display-name';
 import { Role } from './role.entity';
 
 @Entity('users')
+@Index('IDX_users_wallet_status', ['walletAddress', 'status'])
+@Index('IDX_users_role_status_created_at', ['role', 'status', 'createdAt'])
+@Index('IDX_users_status_created_at', ['status', 'createdAt'])
 export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -61,6 +64,10 @@ export class User {
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.Active })
   @IsEnum(UserStatus)
   status: UserStatus;
+
+  /** Denormalized primary role used by discovery/filtering queries. */
+  @Column({ type: 'varchar', length: 32, default: 'user' })
+  role: string;
 
   @ManyToMany(() => Role, { eager: true })
   @JoinTable({ name: 'user_roles' })

@@ -14,6 +14,8 @@ export interface AuthUser {
   status: UserStatus;
   /** Token issued-at, seconds since epoch. */
   iat?: number;
+  /** Unique access-token id, used for logout revocation. */
+  jti?: string;
 }
 
 export type AuthenticatedRequest = Request & { user?: AuthUser };
