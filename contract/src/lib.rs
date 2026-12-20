@@ -198,6 +198,23 @@ fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
         .ok_or(ContractError::Overflow)
 }
 
+#[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
+pub struct DisputeOpened {
+    #[topic]
+    pub session_id: Bytes,
+    pub caller: Address,
+    pub reason: String,
+}
+
+#[soroban_sdk::contractevent(topics = ["DisputeResolved"])]
+pub struct DisputeResolved {
+    #[topic]
+    pub session_id: Bytes,
+    pub buyer_payout: i128,
+    pub seller_payout: i128,
+    pub total_fee: i128,
+}
+
 #[contract]
 pub struct SkillSyncContract;
 
@@ -467,8 +484,12 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
-        env.events()
-            .publish((symbol_short!("dispute"), session_id), (caller, reason));
+        DisputeOpened {
+            session_id,
+            caller,
+            reason,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -513,10 +534,13 @@ impl SkillSyncContract {
         payout(&env, &s.token, &treasury, total_fee);
         s.status = SessionStatus::Resolved;
         put_session(&env, &session_id, &s);
-        env.events().publish(
-            (symbol_short!("resolved"), session_id),
-            (buyer_payout, seller_payout, total_fee),
-        );
+        DisputeResolved {
+            session_id,
+            buyer_payout,
+            seller_payout,
+            total_fee,
+        }
+        .publish(&env);
         Ok(())
     }
 

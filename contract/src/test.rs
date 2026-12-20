@@ -67,3 +67,17 @@ fn initialize_requires_admin_authorization() {
 
     client.initialize(&admin, &treasury);
 }
+
+#[test]
+fn capped_fee_handles_the_largest_token_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin, &Address::generate(&env));
+    client.set_platform_fee(&admin, &1_000);
+    env.as_contract(&id, || {
+        assert_eq!(fee_for(&env, i128::MAX), Ok(i128::MAX / 10));
+    });
+}
