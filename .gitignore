@@ -1,0 +1,20 @@
+# Environment files (keep templates)
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+contract/target/
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Logs
+*.log
+npm-debug.log*
