@@ -1,8 +1,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes, Env,
-    String, Vec, vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, vec, Address, Bytes,
+    Env, String, Vec,
 };
 
 #[contracterror]
@@ -104,7 +104,9 @@ fn get_session(env: &Env, id: &Bytes) -> Result<Session, ContractError> {
 }
 
 fn put_session(env: &Env, id: &Bytes, session: &Session) {
-    env.storage().persistent().set(&DataKey::Session(id.clone()), session);
+    env.storage()
+        .persistent()
+        .set(&DataKey::Session(id.clone()), session);
 }
 
 fn ensure_not_expired(session: &Session, ledger: u32) -> Result<(), ContractError> {
@@ -120,7 +122,12 @@ struct ReentrancyGuard<'a> {
 
 impl<'a> ReentrancyGuard<'a> {
     fn enter(env: &'a Env) -> Result<Self, ContractError> {
-        if env.storage().instance().get(&DataKey::Reentrancy).unwrap_or(false) {
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Reentrancy)
+            .unwrap_or(false)
+        {
             return Err(ContractError::ReentrancyDetected);
         }
         env.storage().instance().set(&DataKey::Reentrancy, &true);
@@ -130,7 +137,10 @@ impl<'a> ReentrancyGuard<'a> {
 
 impl Drop for ReentrancyGuard<'_> {
     fn drop(&mut self) {
-        self.env.storage().instance().set(&DataKey::Reentrancy, &false);
+        self.env
+            .storage()
+            .instance()
+            .set(&DataKey::Reentrancy, &false);
     }
 }
 

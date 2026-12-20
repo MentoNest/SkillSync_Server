@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use soroban_sdk::testutils::{Address as _, Events as _};
 use soroban_sdk::{vec, Address, Env, String};
 
 #[test]
@@ -29,14 +30,13 @@ fn initialize_sets_admin_treasury_and_default_duration() {
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
     let treasury = Address::generate(&env);
-    let events_before = env.events().all().len();
 
     client.initialize(&admin, &treasury);
 
+    assert_eq!(env.events().all().events().len(), 1);
     assert_eq!(client.get_admin(), Some(admin));
     assert_eq!(client.get_treasury(), Some(treasury));
     assert_eq!(client.get_max_session_duration(), DEFAULT_MAX_DURATION);
-    assert_eq!(env.events().all().len(), events_before + 1);
 }
 
 #[test]
