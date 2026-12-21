@@ -35,14 +35,10 @@ pub enum ContractError {
     /// Overflow errors (code 402)
     Overflow = 402,
 
-    /// Split validation errors (codes 500-506)
+    /// Split validation errors (codes 500-502)
     InvalidSplit = 500,
     DisputeAlreadyOpen = 501,
     DisputeNotOpen = 502,
-    DaoNotSet = 503,
-    DisputeAlreadySubmittedToDao = 504,
-    DaoVotingNotComplete = 505,
-    DaoFallbackNotReached = 506,
 
     /// Reentrancy and expiry errors (codes 700-702)
     ReentrancyDetected = 700,
@@ -117,76 +113,10 @@ enum DataKey {
     Completion(Bytes),
     FeeBps,
     WasmHash,
-    DisputeDao,
-    DaoDispute(Bytes),
-    /// RBAC membership: (role, account) -> bool.
-    Role(BytesN<32>, Address),
-}
-
-/// Pads a role label into a 32-byte role identifier. Stable across builds and
-/// usable as a storage key without a hashing step.
-pub const fn padded_role(label: &[u8]) -> [u8; 32] {
-    let mut role = [0u8; 32];
-    let mut index = 0;
-    while index < label.len() && index < 32 {
-        role[index] = label[index];
-        index += 1;
-    }
-    while index < 32 {
-        role[index] = b'_';
-        index += 1;
-    }
-    role
-}
-
-pub const DEFAULT_ADMIN_ROLE: [u8; 32] = padded_role(b"DEFAULT_ADMIN_ROLE");
-pub const FEE_MANAGER_ROLE: [u8; 32] = padded_role(b"FEE_MANAGER_ROLE");
-pub const DISPUTE_RESOLVER_ROLE: [u8; 32] = padded_role(b"DISPUTE_RESOLVER_ROLE");
-pub const UPGRADER_ROLE: [u8; 32] = padded_role(b"UPGRADER_ROLE");
-
-#[soroban_sdk::contractevent(topics = ["RoleGranted"])]
-pub struct RoleGranted {
-    #[topic]
-    pub role: BytesN<32>,
-    pub account: Address,
-    pub caller: Address,
-}
-
-#[soroban_sdk::contractevent(topics = ["RoleRevoked"])]
-pub struct RoleRevoked {
-    #[topic]
-    pub role: BytesN<32>,
-    pub account: Address,
-    pub caller: Address,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
 pub const DISPUTE_WINDOW: u32 = 1_000;
-pub const DAO_FALLBACK_LEDGERS: u32 = 10_000;
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DaoResolutionResult {
-    pub resolved: bool,
-    pub buyer_share: i128,
-    pub seller_share: i128,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DaoDisputeData {
-    pub dao_address: Address,
-    pub proposal_id: u64,
-    pub submitted_at_ledger: u32,
-    pub admin_resolved: bool,
-    pub dao_executed: bool,
-}
-
-#[soroban_sdk::contractclient(name = "DisputeDaoClient")]
-pub trait DisputeDao {
-    fn submit_dispute(env: Env, session_id: Bytes, proposal_id: u64, amount: i128);
-    fn get_resolution(env: Env, proposal_id: u64) -> DaoResolutionResult;
-}
 
 #[soroban_sdk::contractevent(topics = ["SessionCompleted"])]
 pub struct SessionCompleted {
@@ -236,6 +166,16 @@ pub struct AutoRefundExecuted {
 }
 
 fn refund(env: &Env, id: &Bytes, s: &mut Session) {
+    if matches!(s.status, SessionStatus::Locked | SessionStatus::Completed) {
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
+    }
     payout(env, &s.token, &s.buyer, s.amount);
     s.status = SessionStatus::Refunded;
     put_session(env, id, s);
@@ -419,25 +359,18 @@ pub struct DisputeResolved {
     pub timestamp: u64,
 }
 
-#[soroban_sdk::contractevent(topics = ["DisputeSentToDAO"])]
-pub struct DisputeSentToDAO {
-    #[topic]
-    pub session_id: Bytes,
-    pub dao_address: Address,
-    pub proposal_id: u64,
-    pub submitted_at_ledger: u32,
+#[soroban_sdk::contractevent(topics = ["PlatformFeeUpdated"])]
+pub struct PlatformFeeUpdated {
+    pub old_fee_bps: u32,
+    pub new_fee_bps: u32,
+    pub updated_by: Address,
 }
 
-#[soroban_sdk::contractevent(topics = ["DisputeResolvedByDAO"])]
-pub struct DisputeResolvedByDAO {
-    #[topic]
-    pub session_id: Bytes,
-    pub dao_address: Address,
-    pub proposal_id: u64,
-    pub buyer_share: i128,
-    pub seller_share: i128,
-    pub fee: i128,
-    pub timestamp: u64,
+#[soroban_sdk::contractevent(topics = ["TreasuryUpdated"])]
+pub struct TreasuryUpdated {
+    pub old_treasury: Address,
+    pub new_treasury: Address,
+    pub updated_by: Address,
 }
 
 #[contract]
@@ -639,6 +572,30 @@ impl SkillSyncContract {
             expires_at: env.ledger().sequence().saturating_add(max_duration(&env)),
         };
         put_session(&env, &session_id, &session);
+        let tvl: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVolumeLocked)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVolumeLocked, &tvl.saturating_add(amount));
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_add(1));
+        let total_sessions: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalSessionsCount, &total_sessions.saturating_add(1));
         FundsLocked {
             session_id,
             buyer,
@@ -740,6 +697,22 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Approved;
         put_session(&env, &session_id, &s);
+        let fees: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalFeesCollected, &fees.saturating_add(fee));
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
         SessionApproved {
             session_id,
             buyer: s.buyer,
@@ -859,156 +832,31 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
+        let disputes: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalDisputesCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalDisputesCount, &disputes.saturating_add(1));
+        env.storage().persistent().set(
+            &DataKey::DisputeOpenedLedger(session_id.clone()),
+            &env.ledger().sequence(),
+        );
         DisputeOpened {
             session_id,
             opened_by: caller,
             reason,
             timestamp: env.ledger().timestamp(),
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    pub fn set_dispute_dao(
-        env: Env,
-        caller: Address,
-        dao_address: Address,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        require_admin(&env, &caller)?;
-        env.storage()
-            .instance()
-            .set(&DataKey::DisputeDao, &dao_address);
-        Ok(())
-    }
-
-    pub fn resolve_dispute_via_dao(
-        env: Env,
-        session_id: Bytes,
-        proposal_id: u64,
-    ) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        let s = get_session(&env, &session_id)?;
-        if s.status != SessionStatus::Disputed {
-            return Err(ContractError::DisputeNotOpen);
-        }
-        if let Some(existing) = env
-            .storage()
-            .persistent()
-            .get::<_, DaoDisputeData>(&DataKey::DaoDispute(session_id.clone()))
-        {
-            if !existing.dao_executed {
-                return Err(ContractError::DisputeAlreadySubmittedToDao);
-            }
-        }
-        let dao_address: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::DisputeDao)
-            .ok_or(ContractError::DaoNotSet)?;
-
-        DisputeDaoClient::new(&env, &dao_address).submit_dispute(
-            &session_id,
-            &proposal_id,
-            &s.amount,
-        );
-
-        let submitted_at_ledger = env.ledger().sequence();
-        let data = DaoDisputeData {
-            dao_address: dao_address.clone(),
-            proposal_id,
-            submitted_at_ledger,
-            admin_resolved: false,
-            dao_executed: false,
-        };
-        env.storage()
-            .persistent()
-            .set(&DataKey::DaoDispute(session_id.clone()), &data);
-
-        DisputeSentToDAO {
-            session_id,
-            dao_address,
-            proposal_id,
-            submitted_at_ledger,
-        }
-        .publish(&env);
-        Ok(())
-    }
-
-    pub fn execute_dao_resolution(env: Env, session_id: Bytes) -> Result<(), ContractError> {
-        require_initialized(&env)?;
-        let _guard = ReentrancyGuard::enter(&env)?;
-        let mut s = get_session(&env, &session_id)?;
-        let mut dao_data: DaoDisputeData = env
-            .storage()
-            .persistent()
-            .get(&DataKey::DaoDispute(session_id.clone()))
-            .ok_or(ContractError::DisputeNotOpen)?;
-
-        if dao_data.dao_executed {
-            return Err(ContractError::InvalidSessionState);
-        }
-
-        let is_override = s.status == SessionStatus::Resolved && dao_data.admin_resolved;
-        if s.status != SessionStatus::Disputed && !is_override {
-            return Err(ContractError::DisputeNotOpen);
-        }
-
-        let res = DisputeDaoClient::new(&env, &dao_data.dao_address)
-            .get_resolution(&dao_data.proposal_id);
-        if !res.resolved {
-            return Err(ContractError::DaoVotingNotComplete);
-        }
-
-        if res.buyer_share < 0
-            || res.seller_share < 0
-            || res.buyer_share.checked_add(res.seller_share) != Some(s.amount)
-        {
-            return Err(ContractError::InvalidSplit);
-        }
-
-        let buyer_fee = fee_for(&env, res.buyer_share)?;
-        let seller_fee = fee_for(&env, res.seller_share)?;
-        let buyer_payout = res
-            .buyer_share
-            .checked_sub(buyer_fee)
-            .ok_or(ContractError::Overflow)?;
-        let seller_payout = res
-            .seller_share
-            .checked_sub(seller_fee)
-            .ok_or(ContractError::Overflow)?;
-        let total_fee = buyer_fee
-            .checked_add(seller_fee)
-            .ok_or(ContractError::Overflow)?;
-
-        if !is_override {
-            let treasury: Address = env
-                .storage()
-                .instance()
-                .get(&DataKey::Treasury)
-                .ok_or(ContractError::NotInitialized)?;
-            payout(&env, &s.token, &s.buyer, buyer_payout);
-            payout(&env, &s.token, &s.seller, seller_payout);
-            payout(&env, &s.token, &treasury, total_fee);
-        }
-
-        s.status = SessionStatus::Resolved;
-        s.dispute_resolved_at = env.ledger().timestamp();
-        put_session(&env, &session_id, &s);
-
-        dao_data.dao_executed = true;
-        env.storage()
-            .persistent()
-            .set(&DataKey::DaoDispute(session_id.clone()), &dao_data);
-
-        DisputeResolvedByDAO {
-            session_id,
-            dao_address: dao_data.dao_address,
-            proposal_id: dao_data.proposal_id,
-            buyer_share: buyer_payout,
-            seller_share: seller_payout,
-            fee: total_fee,
-            timestamp: s.dispute_resolved_at,
         }
         .publish(&env);
         Ok(())
@@ -1027,25 +875,6 @@ impl SkillSyncContract {
         let mut s = get_session(&env, &session_id)?;
         if s.status != SessionStatus::Disputed {
             return Err(ContractError::DisputeNotOpen);
-        }
-        if let Some(mut dao_data) = env
-            .storage()
-            .persistent()
-            .get::<_, DaoDisputeData>(&DataKey::DaoDispute(session_id.clone()))
-        {
-            if !dao_data.dao_executed {
-                let fallback_ledger = dao_data
-                    .submitted_at_ledger
-                    .checked_add(DAO_FALLBACK_LEDGERS)
-                    .ok_or(ContractError::Overflow)?;
-                if env.ledger().sequence() < fallback_ledger {
-                    return Err(ContractError::DaoFallbackNotReached);
-                }
-                dao_data.admin_resolved = true;
-                env.storage()
-                    .persistent()
-                    .set(&DataKey::DaoDispute(session_id.clone()), &dao_data);
-            }
         }
         if buyer_share < 0
             || seller_share < 0
@@ -1072,6 +901,42 @@ impl SkillSyncContract {
         payout(&env, &s.token, &s.buyer, buyer_payout);
         payout(&env, &s.token, &s.seller, seller_payout);
         payout(&env, &s.token, &treasury, total_fee);
+        let fees: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalFeesCollected, &fees.saturating_add(total_fee));
+        if let Some(opened_ledger) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::DisputeOpenedLedger(session_id.clone()))
+        {
+            let ledgers = env.ledger().sequence().saturating_sub(opened_ledger) as u64;
+            let total_ledgers: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalResolutionLedgers)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::TotalResolutionLedgers,
+                &total_ledgers.saturating_add(ledgers),
+            );
+            let resolved_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::ResolvedDisputesCount)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::ResolvedDisputesCount,
+                &resolved_count.saturating_add(1),
+            );
+            env.storage()
+                .persistent()
+                .remove(&DataKey::DisputeOpenedLedger(session_id.clone()));
+        }
         s.status = SessionStatus::Resolved;
         s.dispute_resolved_at = env.ledger().timestamp();
         put_session(&env, &session_id, &s);
@@ -1098,6 +963,59 @@ impl SkillSyncContract {
 
     pub fn get_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<Session, ContractError> {
         get_session(&env, &session_id_bytes(&env, &session_id))
+    }
+
+    pub fn total_volume_locked(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalVolumeLocked)
+            .unwrap_or(0)
+    }
+
+    pub fn total_fees_collected(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0)
+    }
+
+    pub fn active_sessions_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0)
+    }
+
+    pub fn dispute_rate(env: Env) -> (u32, u32) {
+        let disputes: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalDisputesCount)
+            .unwrap_or(0);
+        let total: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalSessionsCount)
+            .unwrap_or(0);
+        (disputes, total)
+    }
+
+    pub fn average_resolution_time(env: Env) -> u64 {
+        let total_ledgers: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalResolutionLedgers)
+            .unwrap_or(0);
+        let resolved: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ResolvedDisputesCount)
+            .unwrap_or(0);
+        if resolved == 0 {
+            0
+        } else {
+            total_ledgers / resolved as u64
+        }
     }
 }
 
