@@ -83,6 +83,18 @@ fn admin_and_session_roles_are_not_interchangeable() {
 }
 
 #[test]
+fn zero_wasm_hash_is_rejected() {
+    let p = Pool::new();
+    let c = p.client();
+    let zero_hash = BytesN::from_array(&p.env, &[0; 32]);
+
+    assert_eq!(
+        c.try_upgrade(&p.admin, &zero_hash),
+        Err(Ok(Error::InvalidWasmHash))
+    );
+}
+
+#[test]
 fn knowing_the_role_address_does_not_authorize_a_call() {
     let p = Pool::new();
     let c = p.client();
