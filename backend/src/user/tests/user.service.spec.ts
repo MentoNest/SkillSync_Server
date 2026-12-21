@@ -10,6 +10,7 @@ function makeUser(overrides: Partial<User> = {}): User {
   user.username = null;
   user.displayName = null;
   user.usernameChangedAt = null;
+  user.timezone = 'UTC';
   user.createdAt = new Date('2024-01-01T00:00:00Z');
   return Object.assign(user, overrides);
 }
@@ -197,6 +198,27 @@ describe('UserService.setDisplayName', () => {
   });
 });
 
+describe('UserService.setTimezone', () => {
+  it('saves a valid IANA timezone', async () => {
+    const user = makeUser({ walletAddress: WALLET });
+    const repo = makeRepo([user]);
+    const service = new UserService(repo as never);
+
+    const updated = await service.setTimezone(WALLET, 'America/New_York');
+
+    expect(updated.timezone).toBe('America/New_York');
+  });
+
+  it('rejects an invalid timezone', async () => {
+    const user = makeUser({ walletAddress: WALLET });
+    const repo = makeRepo([user]);
+    const service = new UserService(repo as never);
+
+    await expect(service.setTimezone(WALLET, 'Mars/Phobos')).rejects.toThrow('Invalid timezone');
+  });
+});
+
+
 describe('UserService.getPublicProfile', () => {
   it('resolves a profile by username', async () => {
     const user = makeUser({ walletAddress: WALLET, username: 'alice_dev', displayName: 'Alice' });
@@ -208,6 +230,10 @@ describe('UserService.getPublicProfile', () => {
     expect(profile.walletAddress).toBe(WALLET);
     expect(profile.username).toBe('alice_dev');
     expect(profile.displayName).toBe('Alice');
+    expect(profile.timezone).toBe('UTC');
+    expect(profile.createdAtUtc).toBe('2024-01-01T00:00:00.000Z');
+    expect(profile.createdAtLocal).toBe('2024-01-01T00:00:00.000Z');
+    expect(profile.displayTimezone).toBe('UTC');
   });
 
   it('resolves a profile by wallet address when no username matches', async () => {
@@ -218,16 +244,44 @@ describe('UserService.getPublicProfile', () => {
     const profile = await service.getPublicProfile(WALLET);
 
     expect(profile.walletAddress).toBe(WALLET);
+    expect(profile.displayName).toBe(WALLET.slice(0, 8));
   });
 
-  it('returns the wallet prefix as displayName when none is set', async () => {
-    const user = makeUser({ walletAddress: WALLET, displayName: null });
+  it('converts times to the saved user timezone', async () => {
+    const user = makeUser({ walletAddress: WALLET, username: 'tz_user', timezone: 'America/New_York' });
     const repo = makeRepo([user]);
     const service = new UserService(repo as never);
 
-    const profile = await service.getPublicProfile(WALLET);
+    const profile = await service.getPublicProfile('tz_user');
 
-    expect(profile.displayName).toBe(WALLET.slice(0, 8));
+    expect(profile.timezone).toBe('America/New_York');
+    expect(profile.createdAtUtc).toBe('2024-01-01T00:00:00.000Z');
+    expect(profile.createdAtLocal).toBe('2023-12-31T19:00:00.000-05:00');
+    expect(profile.displayTimezone).toBe('America/New_York');
+  });
+
+  it('uses Accept-Timezone header override when valid', async () => {
+    const user = makeUser({ walletAddress: WALLET, username: 'tz_user', timezone: 'America/New_York' });
+    const repo = makeRepo([user]);
+    const service = new UserService(repo as never);
+
+    const profile = await service.getPublicProfile('tz_user', 'Europe/London');
+
+    expect(profile.timezone).toBe('America/New_York');
+    expect(profile.createdAtUtc).toBe('2024-01-01T00:00:00.000Z');
+    expect(profile.createdAtLocal).toBe('2024-01-01T00:00:00.000Z');
+    expect(profile.displayTimezone).toBe('Europe/London');
+  });
+
+  it('falls back to user timezone when Accept-Timezone is invalid', async () => {
+    const user = makeUser({ walletAddress: WALLET, username: 'tz_user', timezone: 'Asia/Tokyo' });
+    const repo = makeRepo([user]);
+    const service = new UserService(repo as never);
+
+    const profile = await service.getPublicProfile('tz_user', 'Not/AZone');
+
+    expect(profile.displayTimezone).toBe('Asia/Tokyo');
+    expect(profile.createdAtLocal).toBe('2024-01-01T09:00:00.000+09:00');
   });
 
   it('throws ResourceNotFoundException for an unknown identifier', async () => {

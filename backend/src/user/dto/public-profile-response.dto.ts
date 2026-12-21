@@ -22,6 +22,34 @@ export class PublicProfileResponseDto {
   })
   displayName!: string;
 
-  @ApiProperty({ description: 'UTC timestamp of account creation.', example: '2024-01-15T10:00:00.000Z' })
+  @ApiProperty({
+    description: 'Preferred IANA timezone for display.',
+    example: 'America/New_York',
+    default: 'UTC',
+  })
+  timezone!: string;
+
+  @ApiProperty({
+    description: 'Account creation time in UTC (ISO 8601).',
+    example: '2024-01-15T10:00:00.000Z',
+  })
   createdAt!: string;
+
+  @ApiProperty({
+    description: 'Account creation time in UTC (ISO 8601).',
+    example: '2024-01-15T10:00:00.000Z',
+  })
+  createdAtUtc!: string;
+
+  @ApiProperty({
+    description: 'Account creation time converted to the effective response timezone.',
+    example: '2024-01-15T05:00:00.000-05:00',
+  })
+  createdAtLocal!: string;
+
+  @ApiProperty({
+    description: 'Timezone used for local time fields in this response.',
+    example: 'America/New_York',
+  })
+  displayTimezone!: string;
 }

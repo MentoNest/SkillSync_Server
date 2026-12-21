@@ -40,6 +40,14 @@ export class User {
   @Column({ name: 'username_changed_at', type: 'timestamptz', nullable: true })
   usernameChangedAt!: Date | null;
 
+  @ApiProperty({
+    description: 'IANA timezone preference used for display conversions.',
+    example: 'America/New_York',
+    default: 'UTC',
+  })
+  @Column({ name: 'timezone', type: 'varchar', length: 64, default: 'UTC' })
+  timezone!: string;
+
   @ApiProperty({ description: 'UTC timestamp of account creation.' })
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

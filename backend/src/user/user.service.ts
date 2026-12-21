@@ -6,6 +6,12 @@ import {
   DuplicateResourceException,
   ResourceNotFoundException,
 } from '../common/errors/app-exceptions';
+import {
+  assertValidTimezone,
+  DEFAULT_TIMEZONE,
+  formatDateForResponse,
+  resolveResponseTimezone,
+} from '../common/timezone/timezone.util';
 import { PublicProfileResponseDto } from './dto/public-profile-response.dto';
 import { UsernameAvailableResponseDto } from './dto/username-available-response.dto';
 import { User } from './user.entity';
@@ -93,6 +99,17 @@ export class UserService {
     return saved;
   }
 
+  // ─── Timezone ────────────────────────────────────────────────────────────────
+
+  async setTimezone(walletAddress: string, timezone: string): Promise<User> {
+    const normalized = assertValidTimezone(timezone);
+    const user = await this.findOrCreate(walletAddress);
+    user.timezone = normalized;
+    const saved = await this.users.save(user);
+    this.audit.log(`timezone_changed address=${walletAddress} value=${normalized}`);
+    return saved;
+  }
+
   // ─── Profiles ────────────────────────────────────────────────────────────────
 
   /**
@@ -100,14 +117,17 @@ export class UserService {
    * Checks username first (since most lookups from /profiles/:username will use it),
    * then falls back to wallet address.
    */
-  async getPublicProfile(identifier: string): Promise<PublicProfileResponseDto> {
+  async getPublicProfile(
+    identifier: string,
+    acceptTimezone?: string,
+  ): Promise<PublicProfileResponseDto> {
     const user =
       (await this.users.findOneBy({ username: identifier.toLowerCase() })) ??
       (await this.users.findOneBy({ walletAddress: identifier }));
 
     if (!user) throw new ResourceNotFoundException('Profile', identifier);
 
-    return this.toPublicDto(user);
+    return this.toPublicDto(user, acceptTimezone);
   }
 
   async findByWallet(walletAddress: string): Promise<User | null> {
@@ -130,16 +150,23 @@ export class UserService {
       username: null,
       displayName: null,
       usernameChangedAt: null,
+      timezone: DEFAULT_TIMEZONE,
     });
     return this.users.save(user);
   }
 
-  private toPublicDto(user: User): PublicProfileResponseDto {
+  private toPublicDto(user: User, acceptTimezone?: string): PublicProfileResponseDto {
+    const displayTimezone = resolveResponseTimezone(acceptTimezone, user.timezone);
+    const createdAt = formatDateForResponse(user.createdAt, displayTimezone);
     return {
       walletAddress: user.walletAddress,
       username: user.username,
       displayName: user.effectiveDisplayName,
-      createdAt: user.createdAt.toISOString(),
+      timezone: user.timezone ?? DEFAULT_TIMEZONE,
+      createdAt: createdAt.utc,
+      createdAtUtc: createdAt.utc,
+      createdAtLocal: createdAt.local,
+      displayTimezone: createdAt.timezone,
     };
   }
 }
