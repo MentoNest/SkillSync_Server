@@ -169,18 +169,18 @@ describe('FeaturedMentorsService.listFeatured', () => {
 
 describe('FeaturedMentorsService.expireStale', () => {
   it('clears featuring older than the cutoff and reports the count', async () => {
-    const qb: Record<string, jest.Mock> = {};
-    for (const name of ['update', 'set', 'where']) qb[name] = jest.fn(() => qb);
-    qb.execute = jest.fn().mockResolvedValue({ affected: 3 });
-    const { service, mentors } = build();
-    (mentors as unknown as Record<string, unknown>).createQueryBuilder = jest.fn(() => qb);
+    const stale = [
+      { id: 'm1', isFeatured: true, featuredAt: new Date(), featuredOrder: 1 },
+      { id: 'm2', isFeatured: true, featuredAt: new Date(), featuredOrder: 2 },
+    ];
+    const { service, manager } = build();
+    manager.find.mockResolvedValue(stale);
 
-    const now = new Date('2026-06-30T00:00:00.000Z');
-    expect(await service.expireStale(now)).toBe(3);
-    expect(qb.where).toHaveBeenCalledWith(
-      expect.stringContaining('featuredAt <'),
-      { cutoff: new Date(now.getTime() - 30 * DAY) },
-    );
+    expect(await service.expireStale(new Date('2026-06-30T00:00:00.000Z'))).toBe(2);
+    expect(stale.every((mentor) => !mentor.isFeatured)).toBe(true);
+    expect(stale.every((mentor) => mentor.featuredAt === null)).toBe(true);
+    expect(stale.every((mentor) => mentor.featuredOrder === null)).toBe(true);
+    expect(manager.save).toHaveBeenCalledWith(stale);
   });
 });
 

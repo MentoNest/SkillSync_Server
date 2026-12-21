@@ -46,6 +46,14 @@ Provide at least **6 months' notice** from enabling deprecation before removing
 that version. Communicate the successor version and removal date when the
 deprecation starts.
 
+## Profile change history
+
+Administrators can retrieve a user's profile history with
+`GET /api/v1/admin/users/:userId/profile-history`. Entries contain JSON old and
+new values, the changed field, profile type, actor, reason, and a millisecond-
+precision timestamp. Sensitive profile fields are redacted. History is
+append-only and retained indefinitely.
+
 ## Project setup
 
 ```bash
