@@ -1,6 +1,7 @@
 import { MenteeProfile } from './entities/mentee-profile.entity';
 import { MentorProfile } from './entities/mentor-profile.entity';
 import { User } from '../users/entities/user.entity';
+import { PortfolioLink } from '../portfolio-links/entities/portfolio-link.entity';
 
 export interface PublicProfile {
   userId: string;
@@ -22,6 +23,13 @@ export interface PublicProfile {
     goals: string;
     interests: string[];
   };
+  /** Only populated when the profile owner has portfolio links. */
+  portfolioLinks?: Array<{
+    id: string;
+    platform: string;
+    url: string;
+    title: string | null;
+  }>;
 }
 
 /**
@@ -32,6 +40,7 @@ export function toPublicProfile(
   user: User,
   mentor?: MentorProfile | null,
   mentee?: MenteeProfile | null,
+  links: PortfolioLink[] = [],
 ): PublicProfile | null {
   if (!mentor && !mentee) return null;
 
@@ -62,6 +71,14 @@ export function toPublicProfile(
         goals: mentee.learningGoals,
         interests: mentee.interests ?? [],
       },
+    }),
+    ...(links.length > 0 && {
+      portfolioLinks: links.map((link) => ({
+        id: link.id,
+        platform: link.platform,
+        url: link.url,
+        title: link.title,
+      })),
     }),
   };
 }

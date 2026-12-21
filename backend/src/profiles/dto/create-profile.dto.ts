@@ -4,15 +4,21 @@ import {
   IsArray,
   IsEnum,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  IsUrl,
   Length,
   Max,
+  MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
-import { SkillLevel } from '../entities/mentee-profile.entity';
+import {
+  MENTORING_STYLES,
+  SkillLevel,
+} from '../entities/mentee-profile.entity';
 
 export const PROFILE_TYPES = ['mentor', 'mentee'] as const;
 export type ProfileType = (typeof PROFILE_TYPES)[number];
@@ -43,7 +49,9 @@ export class CreateProfileDto {
   @Max(100000)
   hourlyRate?: number;
 
-  @ValidateIf((dto: CreateProfileDto) => isMentor(dto) && dto.expertise !== undefined)
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentor(dto) && dto.expertise !== undefined,
+  )
   @IsArray()
   @ArrayMaxSize(30)
   @IsString({ each: true })
@@ -65,4 +73,63 @@ export class CreateProfileDto {
   @ArrayMaxSize(30)
   @IsString({ each: true })
   interests?: string[];
+
+  // --- additional mentee profile fields ---
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentee(dto) && dto.goals !== undefined,
+  )
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(500, { each: true })
+  goals?: string[];
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentee(dto) && dto.preferredMentoringStyles !== undefined,
+  )
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsIn(MENTORING_STYLES, { each: true })
+  preferredMentoringStyles?: string[];
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentee(dto) && dto.timeCommitmentHoursPerWeek !== undefined,
+  )
+  @IsInt()
+  @Min(0)
+  @Max(168)
+  timeCommitmentHoursPerWeek?: number;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentee(dto) && dto.professionalBackground !== undefined,
+  )
+  @IsString()
+  @Length(0, 2000)
+  professionalBackground?: string;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentee(dto) && dto.jobTitle !== undefined,
+  )
+  @IsString()
+  @MaxLength(200)
+  jobTitle?: string;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentee(dto) && dto.industry !== undefined,
+  )
+  @IsString()
+  @MaxLength(200)
+  industry?: string;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentee(dto) && dto.portfolioLinks !== undefined,
+  )
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsUrl({ protocols: ['https'] }, { each: true })
+  portfolioLinks?: string[];
 }

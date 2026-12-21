@@ -1,4 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service';
 import { MENTEE_ROLE, MENTOR_ROLE, Role } from '../users/entities/role.entity';
@@ -53,7 +57,9 @@ export class ProfilesService {
     dto: CreateProfileDto,
   ): Promise<MentorProfile> {
     if (await manager.exists(MentorProfile, { where: { userId: user.id } })) {
-      throw new ConflictException('A mentor profile already exists for this user');
+      throw new ConflictException(
+        'A mentor profile already exists for this user',
+      );
     }
     return manager.save(
       manager.create(MentorProfile, {
@@ -72,7 +78,9 @@ export class ProfilesService {
     dto: CreateProfileDto,
   ): Promise<MenteeProfile> {
     if (await manager.exists(MenteeProfile, { where: { userId: user.id } })) {
-      throw new ConflictException('A mentee profile already exists for this user');
+      throw new ConflictException(
+        'A mentee profile already exists for this user',
+      );
     }
     return manager.save(
       manager.create(MenteeProfile, {
@@ -80,8 +88,70 @@ export class ProfilesService {
         learningGoals: dto.learningGoals,
         skillLevel: dto.skillLevel,
         interests: dto.interests,
+        goals: dto.goals ?? [],
+        preferredMentoringStyles: dto.preferredMentoringStyles ?? [],
+        timeCommitmentHoursPerWeek: dto.timeCommitmentHoursPerWeek ?? null,
+        professionalBackground: dto.professionalBackground ?? null,
+        jobTitle: dto.jobTitle ?? null,
+        industry: dto.industry ?? null,
+        portfolioLinks: dto.portfolioLinks ?? [],
       }),
     );
+  }
+
+  /** Read/update/delete are restricted to users with the mentee role by the controller guard. */
+  async getMentee(userId: string): Promise<MenteeProfile> {
+    const profile = await this.dataSource.manager.findOne(MenteeProfile, {
+      where: { userId },
+    });
+    if (!profile) throw new NotFoundException('Mentee profile not found');
+    return profile;
+  }
+
+  async updateMentee(
+    userId: string,
+    dto: Partial<CreateProfileDto>,
+  ): Promise<MenteeProfile> {
+    const profile = await this.getMentee(userId);
+    const editable = [
+      'learningGoals',
+      'goals',
+      'skillLevel',
+      'interests',
+      'preferredMentoringStyles',
+      'timeCommitmentHoursPerWeek',
+      'professionalBackground',
+      'jobTitle',
+      'industry',
+      'portfolioLinks',
+    ] as const;
+    for (const field of editable) {
+      if (dto[field] !== undefined) {
+        (profile as unknown as Record<string, unknown>)[field] = dto[field];
+      }
+    }
+    const saved = await this.dataSource.manager.save(profile);
+    await this.audit.record({
+      action: 'profile.mentee.updated',
+      actorId: userId,
+      targetId: profile.id,
+      metadata: {},
+    });
+    return saved;
+  }
+
+  async deleteMentee(userId: string): Promise<void> {
+    const result = await this.dataSource.manager.delete(MenteeProfile, {
+      userId,
+    });
+    if (!result.affected)
+      throw new NotFoundException('Mentee profile not found');
+    await this.audit.record({
+      action: 'profile.mentee.deleted',
+      actorId: userId,
+      targetId: userId,
+      metadata: {},
+    });
   }
 
   private async grantRole(
