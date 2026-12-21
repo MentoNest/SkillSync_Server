@@ -16,6 +16,27 @@ export enum SkillLevel {
   Advanced = 'advanced',
 }
 
+export const MENTORING_STYLES = [
+  'career_advice',
+  'technical_skills',
+  'interview_prep',
+  'code_review',
+  'project_guidance',
+] as const;
+
+/** Fields that count towards the completion percentage. */
+const COMPLETION_FIELDS = [
+  'learningGoals',
+  'goals',
+  'skillLevel',
+  'interests',
+  'preferredMentoringStyles',
+  'timeCommitmentHoursPerWeek',
+  'professionalBackground',
+  'jobTitle',
+  'industry',
+] as const;
+
 @Entity('mentee_profiles')
 export class MenteeProfile {
   @PrimaryGeneratedColumn('uuid')
@@ -28,14 +49,38 @@ export class MenteeProfile {
   @JoinColumn({ name: 'userId' })
   user: User;
 
+  /** Legacy free-text goals; kept so existing profiles keep working. */
   @Column({ type: 'text' })
   learningGoals: string;
+
+  /** Structured goals, each at most 500 characters. */
+  @Column({ type: 'simple-array', nullable: true })
+  goals: string[] | null;
 
   @Column({ type: 'enum', enum: SkillLevel })
   skillLevel: SkillLevel;
 
   @Column({ type: 'simple-array' })
   interests: string[];
+
+  @Column({ type: 'simple-array', nullable: true })
+  preferredMentoringStyles: string[] | null;
+
+  @Column({ type: 'int', nullable: true })
+  timeCommitmentHoursPerWeek: number | null;
+
+  @Column({ type: 'text', nullable: true })
+  professionalBackground: string | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  jobTitle: string | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  industry: string | null;
+
+  /** Convenience list mirrored from the structured portfolio-links table. */
+  @Column({ type: 'simple-array', nullable: true })
+  portfolioLinks: string[] | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
@@ -45,4 +90,15 @@ export class MenteeProfile {
 
   @DeleteDateColumn({ type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
+
+  /** Percentage of profile fields that are filled in (0–100). */
+  get completionPercentage(): number {
+    const filled = COMPLETION_FIELDS.filter((field) => {
+      const value = this[field];
+      return Array.isArray(value)
+        ? value.length > 0
+        : value !== null && value !== undefined && value !== '';
+    }).length;
+    return Math.round((filled / COMPLETION_FIELDS.length) * 100);
+  }
 }

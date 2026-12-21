@@ -18,6 +18,7 @@ pub enum ContractError {
     NotAdmin = 201,
     NotBuyer = 202,
     NotSeller = 203,
+    NotRole = 204,
 
     /// Session errors (codes 300-306)
     SessionNotFound = 300,
@@ -201,10 +202,40 @@ fn read_admin(env: &Env) -> Option<Address> {
     env.storage().instance().get(&DataKey::Admin)
 }
 
+fn role_bytes(env: &Env, role: [u8; 32]) -> BytesN<32> {
+    BytesN::from_array(env, &role)
+}
+
+fn role_key(_env: &Env, role: &BytesN<32>, account: &Address) -> DataKey {
+    DataKey::Role(role.clone(), account.clone())
+}
+
+fn has_role(env: &Env, role: &BytesN<32>, account: &Address) -> bool {
+    env.storage()
+        .persistent()
+        .get(&role_key(env, role, account))
+        .unwrap_or(false)
+}
+
+/// Guard for role-gated entry points. The default admin role is a superset of
+/// every other role, so the original admin keeps working after the RBAC split.
+/// `NotAdmin` is returned for callers without the role to preserve the existing
+/// public error contract.
+fn require_role(env: &Env, role: &BytesN<32>, caller: &Address) -> Result<(), ContractError> {
+    require_initialized(env)?;
+    let default_admin = role_bytes(env, DEFAULT_ADMIN_ROLE);
+    if !has_role(env, role, caller) && !has_role(env, &default_admin, caller) {
+        return Err(ContractError::NotAdmin);
+    }
+    caller.require_auth();
+    Ok(())
+}
+
 fn require_admin(env: &Env, caller: &Address) -> Result<Address, ContractError> {
     require_initialized(env)?;
     let admin = read_admin(env).ok_or(ContractError::NotInitialized)?;
-    if caller != &admin {
+    let default_admin = role_bytes(env, DEFAULT_ADMIN_ROLE);
+    if caller != &admin && !has_role(env, &default_admin, caller) {
         return Err(ContractError::NotAdmin);
     }
     caller.require_auth();
@@ -362,6 +393,12 @@ impl SkillSyncContract {
             .instance()
             .set(&DataKey::MaxDuration, &DEFAULT_MAX_DURATION);
         env.storage().instance().set(&DataKey::Initialized, &true);
+        // Grant the root role without publishing an extra event: the
+        // initialization event count is part of the public contract.
+        env.storage().persistent().set(
+            &role_key(&env, &role_bytes(&env, DEFAULT_ADMIN_ROLE), &admin),
+            &true,
+        );
         Initialized {
             admin,
             treasury,
@@ -372,7 +409,7 @@ impl SkillSyncContract {
     }
 
     pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
-        require_admin(&env, &caller)?;
+        require_role(&env, &role_bytes(&env, FEE_MANAGER_ROLE), &caller)?;
         if bps > 1000 {
             return Err(ContractError::InvalidAmount);
         }
@@ -390,6 +427,51 @@ impl SkillSyncContract {
 
     pub fn get_admin(env: Env) -> Option<Address> {
         read_admin(&env)
+    }
+
+    /// Grants `role` to `account`. Only the default admin role may call it.
+    pub fn grant_role(
+        env: Env,
+        caller: Address,
+        role: BytesN<32>,
+        account: Address,
+    ) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        env.storage()
+            .persistent()
+            .set(&role_key(&env, &role, &account), &true);
+        RoleGranted {
+            role,
+            account,
+            caller,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Revokes `role` from `account`. Only the default admin role may call it.
+    pub fn revoke_role(
+        env: Env,
+        caller: Address,
+        role: BytesN<32>,
+        account: Address,
+    ) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        env.storage()
+            .persistent()
+            .set(&role_key(&env, &role, &account), &false);
+        RoleRevoked {
+            role,
+            account,
+            caller,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// View: whether `account` currently holds `role`.
+    pub fn has_role(env: Env, role: BytesN<32>, account: Address) -> bool {
+        has_role(&env, &role, &account)
     }
 
     pub fn get_treasury(env: Env) -> Option<Address> {
@@ -413,7 +495,7 @@ impl SkillSyncContract {
         caller: Address,
         new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), ContractError> {
-        require_admin(&env, &caller)?;
+        require_role(&env, &role_bytes(&env, UPGRADER_ROLE), &caller)?;
         let old_wasm_hash = env
             .storage()
             .instance()
@@ -575,10 +657,7 @@ impl SkillSyncContract {
     }
 
     /// Issue-named wrapper for `complete_session` taking a fixed 32-byte id.
-    pub fn complete_session_bytes32(
-        env: Env,
-        session_id: BytesN<32>,
-    ) -> Result<(), ContractError> {
+    pub fn complete_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<(), ContractError> {
         require_initialized(&env)?;
         let id = session_id_bytes(&env, &session_id);
         let seller = get_session(&env, &id)?.seller;
@@ -648,10 +727,7 @@ impl SkillSyncContract {
     }
 
     /// Issue-named wrapper for `approve_session` taking a fixed 32-byte id.
-    pub fn approve_session_bytes32(
-        env: Env,
-        session_id: BytesN<32>,
-    ) -> Result<(), ContractError> {
+    pub fn approve_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<(), ContractError> {
         require_initialized(&env)?;
         let id = session_id_bytes(&env, &session_id);
         let buyer = get_session(&env, &id)?.buyer;
@@ -711,10 +787,7 @@ impl SkillSyncContract {
     }
 
     /// Issue-named wrapper for `refund_session` taking a fixed 32-byte id.
-    pub fn refund_session_bytes32(
-        env: Env,
-        session_id: BytesN<32>,
-    ) -> Result<(), ContractError> {
+    pub fn refund_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<(), ContractError> {
         require_initialized(&env)?;
         let id = session_id_bytes(&env, &session_id);
         let buyer = get_session(&env, &id)?.buyer;
@@ -797,7 +870,7 @@ impl SkillSyncContract {
         seller_share: i128,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        require_admin(&env, &caller)?;
+        require_role(&env, &role_bytes(&env, DISPUTE_RESOLVER_ROLE), &caller)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
         if s.status != SessionStatus::Disputed {

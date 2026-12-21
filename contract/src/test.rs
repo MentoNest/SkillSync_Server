@@ -2,7 +2,7 @@
 
 use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _};
-use soroban_sdk::{vec, Address, Env, String};
+use soroban_sdk::{vec, Address, BytesN, Env, String};
 
 #[test]
 fn hello_returns_greeting() {
@@ -66,6 +66,50 @@ fn initialize_requires_admin_authorization() {
     let treasury = Address::generate(&env);
 
     client.initialize(&admin, &treasury);
+}
+
+#[test]
+fn rbac_grant_revoke_and_role_gates() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let fee_manager = Address::generate(&env);
+    let fee_role = BytesN::from_array(&env, &FEE_MANAGER_ROLE);
+
+    client.initialize(&admin, &Address::generate(&env));
+    assert_eq!(client.has_role(&fee_role, &fee_manager), false);
+
+    client.grant_role(&admin, &fee_role, &fee_manager);
+    assert_eq!(client.has_role(&fee_role, &fee_manager), true);
+    client.set_platform_fee(&fee_manager, &100);
+    assert_eq!(client.get_platform_fee(), 100);
+
+    client.revoke_role(&admin, &fee_role, &fee_manager);
+    assert_eq!(client.has_role(&fee_role, &fee_manager), false);
+    assert_eq!(
+        client.try_set_platform_fee(&fee_manager, &200),
+        Err(Ok(ContractError::NotAdmin))
+    );
+}
+
+#[test]
+fn rbac_only_default_admin_can_manage_roles() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let upgrader_role = BytesN::from_array(&env, &UPGRADER_ROLE);
+
+    client.initialize(&admin, &Address::generate(&env));
+    assert_eq!(
+        client.try_grant_role(&stranger, &upgrader_role, &stranger),
+        Err(Ok(ContractError::NotAdmin))
+    );
+    assert_eq!(client.has_role(&upgrader_role, &stranger), false);
 }
 
 #[test]
