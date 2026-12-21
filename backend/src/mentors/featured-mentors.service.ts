@@ -4,7 +4,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  DataSource,
+  In,
+  LessThan,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 import { AuditService } from '../audit/audit.service';
 import { PaginationService } from '../common/pagination/pagination.service';
 import { PaginatedResponse } from '../common/pagination/pagination.types';
@@ -155,12 +161,21 @@ export class FeaturedMentorsService {
 
   /** Body of the expiry job: clears featuring older than the configured duration. */
   async expireStale(now = new Date()): Promise<number> {
-    const result = await this.mentors
-      .createQueryBuilder()
-      .update(MentorProfile)
-      .set({ isFeatured: false, featuredAt: null, featuredOrder: null })
-      .where('isFeatured = true AND featuredAt < :cutoff', { cutoff: featuredCutoff(now) })
-      .execute();
-    return result.affected ?? 0;
+    return this.dataSource.transaction(async (manager) => {
+      const stale = await manager.find(MentorProfile, {
+        where: {
+          isFeatured: true,
+          featuredAt: LessThan(featuredCutoff(now)),
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+      for (const mentor of stale) {
+        mentor.isFeatured = false;
+        mentor.featuredAt = null;
+        mentor.featuredOrder = null;
+      }
+      if (stale.length) await manager.save(stale);
+      return stale.length;
+    });
   }
 }
