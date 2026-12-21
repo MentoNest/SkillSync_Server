@@ -9,12 +9,17 @@ use soroban_sdk::{
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum ContractError {
+    /// Initialization errors (codes 1-2)
     AlreadyInitialized = 1,
     NotInitialized = 2,
+
+    /// Authorization errors (codes 200-203)
     Unauthorized = 200,
     NotAdmin = 201,
     NotBuyer = 202,
     NotSeller = 203,
+
+    /// Session errors (codes 300-306)
     SessionNotFound = 300,
     DuplicateSessionId = 301,
     InvalidSessionState = 302,
@@ -22,11 +27,19 @@ pub enum ContractError {
     SessionAlreadyApproved = 304,
     SessionAlreadyRefunded = 305,
     SessionInDispute = 306,
+
+    /// Amount validation errors (code 400)
     InvalidAmount = 400,
+
+    /// Overflow errors (code 402)
     Overflow = 402,
+
+    /// Split validation errors (codes 500-502)
     InvalidSplit = 500,
     DisputeAlreadyOpen = 501,
     DisputeNotOpen = 502,
+
+    /// Reentrancy and expiry errors (codes 700-702)
     ReentrancyDetected = 700,
     SessionExpired = 701,
     DisputeWindowNotPassed = 702,
@@ -137,6 +150,8 @@ pub struct SessionRefunded {
 pub struct ContractUpgraded {
     pub old_wasm_hash: soroban_sdk::BytesN<32>,
     pub new_wasm_hash: soroban_sdk::BytesN<32>,
+    pub upgraded_by: Address,
+    pub timestamp: u64,
 }
 
 #[soroban_sdk::contractevent(topics = ["AutoRefundExecuted"])]
@@ -402,6 +417,8 @@ impl SkillSyncContract {
         ContractUpgraded {
             old_wasm_hash,
             new_wasm_hash,
+            upgraded_by: caller,
+            timestamp: env.ledger().timestamp(),
         }
         .publish(&env);
         Ok(())
