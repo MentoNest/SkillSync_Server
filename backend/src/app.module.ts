@@ -3,12 +3,15 @@ import { AccountModule } from './account/account.module';
 import { AdminDashboardModule } from './admin-dashboard/dashboard.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AvailabilityModule } from './availability/availability.module';
 import { ApiDeprecationMiddleware } from './api-deprecation.middleware';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { ChatModule } from './chat/chat.module';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { PaginationModule } from './common/pagination/pagination.module';
+import { MetricsMiddleware } from './metrics/metrics.middleware';
+import { PortfolioLinksModule } from './portfolio-links/portfolio-links.module';
 import { ThrottlerModule } from './common/throttler/throttler.module';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
@@ -31,6 +34,8 @@ import { VerificationModule } from './verification/verification.module';
     SeedModule,
     ThrottlerModule,
     ProfilesModule,
+    AvailabilityModule,
+    PortfolioLinksModule,
     UsersModule,
     VerificationModule,
     AccountModule,
