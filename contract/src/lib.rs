@@ -118,6 +118,14 @@ enum DataKey {
     WasmHash,
     DisputeDao,
     DaoDispute(Bytes),
+    TotalVolumeLocked,
+    TotalFeesCollected,
+    ActiveSessionsCount,
+    TotalSessionsCount,
+    TotalDisputesCount,
+    DisputeOpenedLedger(Bytes),
+    TotalResolutionLedgers,
+    ResolvedDisputesCount,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -196,6 +204,16 @@ pub struct AutoRefundExecuted {
 }
 
 fn refund(env: &Env, id: &Bytes, s: &mut Session) {
+    if matches!(s.status, SessionStatus::Locked | SessionStatus::Completed) {
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
+    }
     payout(env, &s.token, &s.buyer, s.amount);
     s.status = SessionStatus::Refunded;
     put_session(env, id, s);
@@ -532,6 +550,30 @@ impl SkillSyncContract {
             expires_at: env.ledger().sequence().saturating_add(max_duration(&env)),
         };
         put_session(&env, &session_id, &session);
+        let tvl: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalVolumeLocked)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalVolumeLocked, &tvl.saturating_add(amount));
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_add(1));
+        let total_sessions: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalSessionsCount, &total_sessions.saturating_add(1));
         FundsLocked {
             session_id,
             buyer,
@@ -636,6 +678,22 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Approved;
         put_session(&env, &session_id, &s);
+        let fees: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalFeesCollected, &fees.saturating_add(fee));
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
         SessionApproved {
             session_id,
             buyer: s.buyer,
@@ -761,6 +819,26 @@ impl SkillSyncContract {
             .remove(&DataKey::Completion(session_id.clone()));
         s.status = SessionStatus::Disputed;
         put_session(&env, &session_id, &s);
+        let active: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::ActiveSessionsCount, &active.saturating_sub(1));
+        let disputes: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalDisputesCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalDisputesCount, &disputes.saturating_add(1));
+        env.storage().persistent().set(
+            &DataKey::DisputeOpenedLedger(session_id.clone()),
+            &env.ledger().sequence(),
+        );
         DisputeOpened {
             session_id,
             opened_by: caller,
@@ -892,6 +970,42 @@ impl SkillSyncContract {
             payout(&env, &s.token, &s.buyer, buyer_payout);
             payout(&env, &s.token, &s.seller, seller_payout);
             payout(&env, &s.token, &treasury, total_fee);
+            let fees: i128 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalFeesCollected)
+                .unwrap_or(0);
+            env.storage()
+                .instance()
+                .set(&DataKey::TotalFeesCollected, &fees.saturating_add(total_fee));
+        }
+        if let Some(opened_ledger) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::DisputeOpenedLedger(session_id.clone()))
+        {
+            let ledgers = env.ledger().sequence().saturating_sub(opened_ledger) as u64;
+            let total_ledgers: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalResolutionLedgers)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::TotalResolutionLedgers,
+                &total_ledgers.saturating_add(ledgers),
+            );
+            let resolved_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::ResolvedDisputesCount)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::ResolvedDisputesCount,
+                &resolved_count.saturating_add(1),
+            );
+            env.storage()
+                .persistent()
+                .remove(&DataKey::DisputeOpenedLedger(session_id.clone()));
         }
 
         s.status = SessionStatus::Resolved;
@@ -974,6 +1088,42 @@ impl SkillSyncContract {
         payout(&env, &s.token, &s.buyer, buyer_payout);
         payout(&env, &s.token, &s.seller, seller_payout);
         payout(&env, &s.token, &treasury, total_fee);
+        let fees: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalFeesCollected, &fees.saturating_add(total_fee));
+        if let Some(opened_ledger) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::DisputeOpenedLedger(session_id.clone()))
+        {
+            let ledgers = env.ledger().sequence().saturating_sub(opened_ledger) as u64;
+            let total_ledgers: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalResolutionLedgers)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::TotalResolutionLedgers,
+                &total_ledgers.saturating_add(ledgers),
+            );
+            let resolved_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::ResolvedDisputesCount)
+                .unwrap_or(0);
+            env.storage().instance().set(
+                &DataKey::ResolvedDisputesCount,
+                &resolved_count.saturating_add(1),
+            );
+            env.storage()
+                .persistent()
+                .remove(&DataKey::DisputeOpenedLedger(session_id.clone()));
+        }
         s.status = SessionStatus::Resolved;
         s.dispute_resolved_at = env.ledger().timestamp();
         put_session(&env, &session_id, &s);
@@ -1000,6 +1150,59 @@ impl SkillSyncContract {
 
     pub fn get_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<Session, ContractError> {
         get_session(&env, &session_id_bytes(&env, &session_id))
+    }
+
+    pub fn total_volume_locked(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalVolumeLocked)
+            .unwrap_or(0)
+    }
+
+    pub fn total_fees_collected(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0)
+    }
+
+    pub fn active_sessions_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ActiveSessionsCount)
+            .unwrap_or(0)
+    }
+
+    pub fn dispute_rate(env: Env) -> (u32, u32) {
+        let disputes: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalDisputesCount)
+            .unwrap_or(0);
+        let total: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalSessionsCount)
+            .unwrap_or(0);
+        (disputes, total)
+    }
+
+    pub fn average_resolution_time(env: Env) -> u64 {
+        let total_ledgers: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalResolutionLedgers)
+            .unwrap_or(0);
+        let resolved: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ResolvedDisputesCount)
+            .unwrap_or(0);
+        if resolved == 0 {
+            0
+        } else {
+            total_ledgers / resolved as u64
+        }
     }
 }
 
