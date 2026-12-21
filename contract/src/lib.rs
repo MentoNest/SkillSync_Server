@@ -40,6 +40,10 @@ pub enum ContractError {
     DisputeAlreadyOpen = 501,
     DisputeNotOpen = 502,
 
+    /// Contract upgrade errors (codes 600-601)
+    InvalidWasmHash = 600,
+    UpgradeFailed = 601,
+
     /// Reentrancy and expiry errors (codes 700-702)
     ReentrancyDetected = 700,
     SessionExpired = 701,
@@ -495,7 +499,12 @@ impl SkillSyncContract {
         caller: Address,
         new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), ContractError> {
-        require_role(&env, &role_bytes(&env, UPGRADER_ROLE), &caller)?;
+        require_admin(&env, &caller)?;
+        let zero_hash =
+            soroban_sdk::BytesN::from_array(&env, &[0; 32]);
+        if new_wasm_hash == zero_hash {
+            return Err(ContractError::InvalidWasmHash);
+        }
         let old_wasm_hash = env
             .storage()
             .instance()
