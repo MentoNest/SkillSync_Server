@@ -3,13 +3,32 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service';
-import { MENTEE_ROLE, MENTOR_ROLE, Role } from '../users/entities/role.entity';
+import { AuthUser } from '../auth/auth.types';
+import {
+  AppBadRequestException,
+  AppForbiddenException,
+  AppNotFoundException,
+} from '../common/exceptions/app.exceptions';
+import {
+  ADMIN_ROLE,
+  MENTEE_ROLE,
+  MENTOR_ROLE,
+  Role,
+} from '../users/entities/role.entity';
 import { User } from '../users/entities/user.entity';
-import { CreateProfileDto } from './dto/create-profile.dto';
+import { CreateProfileDto, ProfileType } from './dto/create-profile.dto';
+import { ProfilePatchDto } from './dto/update-profile.dto';
 import { MenteeProfile } from './entities/mentee-profile.entity';
 import { MentorProfile } from './entities/mentor-profile.entity';
+
+interface ProfileChange {
+  field: string;
+  oldValue: unknown;
+  newValue: unknown;
+}
 
 @Injectable()
 export class ProfilesService {
@@ -140,6 +159,73 @@ export class ProfilesService {
     return saved;
   }
 
+  /**
+   * Partial `PATCH /user/profile/:type` update. Only the profile owner or an
+   * admin may edit; matching the type requires the corresponding role (admins
+   * bypass it). Changed fields are diffed for audit and bump the version.
+   */
+  async updateProfile(
+    actor: AuthUser,
+    profileType: ProfileType,
+    dto: ProfilePatchDto,
+    targetUserId?: string,
+  ): Promise<MentorProfile | MenteeProfile> {
+    const isAdmin = actor.roles.includes(ADMIN_ROLE);
+    const userId = targetUserId ?? actor.id;
+
+    if (userId !== actor.id && !isAdmin) {
+      throw new AppForbiddenException('You can only update your own profile');
+    }
+    const requiredRole = profileType === 'mentor' ? MENTOR_ROLE : MENTEE_ROLE;
+    if (!isAdmin && !actor.roles.includes(requiredRole)) {
+      throw new AppForbiddenException(
+        `Only users with the ${requiredRole} role can update a ${profileType} profile`,
+      );
+    }
+    if (Object.entries(dto).every(([, value]) => value === undefined)) {
+      throw new AppBadRequestException(
+        'Provide at least one profile field to update',
+      );
+    }
+
+    const { profile, changes } = await this.dataSource.transaction(
+      async (manager) => {
+        const profile =
+          profileType === 'mentor'
+            ? await manager.findOne(MentorProfile, { where: { userId } })
+            : await manager.findOne(MenteeProfile, { where: { userId } });
+        if (!profile) {
+          throw new AppNotFoundException(
+            `${capitalize(profileType)} profile not found`,
+          );
+        }
+
+        const changes = diffProfile(profile, dto);
+        if (changes.length > 0) {
+          profile.version += 1;
+          await manager.save(profile);
+        }
+        return { profile, changes };
+      },
+    );
+
+    for (const change of changes) {
+      await this.audit.record({
+        action: `profile.${profileType}.updated`,
+        actorId: actor.id,
+        targetId: profile.id,
+        metadata: {
+          profileType,
+          field: change.field,
+          oldValue: change.oldValue,
+          newValue: change.newValue,
+        },
+      });
+    }
+
+    return profile;
+  }
+
   async deleteMentee(userId: string): Promise<void> {
     const result = await this.dataSource.manager.delete(MenteeProfile, {
       userId,
@@ -168,4 +254,33 @@ export class ProfilesService {
     user.roles = [...user.roles, role];
     await manager.save(user);
   }
+}
+
+/**
+ * Applies the provided fields onto the profile, returning only the fields whose
+ * value actually changed (`old` vs `new`) so callers can audit and version them.
+ * `hourlyRate` is normalized to the numeric string stored by the column.
+ */
+function diffProfile(
+  profile: MentorProfile | MenteeProfile,
+  dto: ProfilePatchDto,
+): ProfileChange[] {
+  const entity = profile as unknown as Record<string, unknown>;
+  const incoming = dto as unknown as Record<string, unknown>;
+  const changes: ProfileChange[] = [];
+
+  for (const [field, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    const oldValue = entity[field];
+    const newValue = field === 'hourlyRate' ? Number(value).toFixed(2) : value;
+    if (isDeepStrictEqual(oldValue, newValue)) continue;
+    entity[field] = newValue;
+    changes.push({ field, oldValue, newValue });
+  }
+
+  return changes;
+}
+
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
 }

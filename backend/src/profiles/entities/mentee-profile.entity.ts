@@ -82,6 +82,10 @@ export class MenteeProfile {
   @Column({ type: 'simple-array', nullable: true })
   portfolioLinks: string[] | null;
 
+  /** Incremented on every significant (field-changing) profile update. */
+  @Column({ type: 'int', default: 1 })
+  version: number;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

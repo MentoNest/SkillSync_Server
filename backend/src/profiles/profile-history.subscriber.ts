@@ -11,10 +11,7 @@ import {
 } from 'typeorm';
 import { MenteeProfile } from './entities/mentee-profile.entity';
 import { MentorProfile } from './entities/mentor-profile.entity';
-import {
-  ProfileHistory,
-  ProfileType,
-} from './entities/profile-history.entity';
+import { ProfileHistory, ProfileType } from './entities/profile-history.entity';
 import { ProfileHistoryContext } from './profile-history-context';
 
 type ProfileEntity = MentorProfile | MenteeProfile;
@@ -23,6 +20,7 @@ type ProfileValues = Record<string, unknown>;
 const NON_PROFILE_FIELDS = new Set([
   'id',
   'userId',
+  'version',
   'createdAt',
   'updatedAt',
   'deletedAt',
@@ -172,7 +170,9 @@ function getProfileType(target: unknown): ProfileType | undefined {
   return undefined;
 }
 
-function valuesOf(entity: object | null | undefined): ProfileValues | undefined {
+function valuesOf(
+  entity: object | null | undefined,
+): ProfileValues | undefined {
   return entity ? { ...entity } : undefined;
 }
 

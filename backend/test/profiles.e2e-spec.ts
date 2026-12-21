@@ -24,7 +24,7 @@ const UNKNOWN_ID = '33333333-3333-4333-8333-333333333333';
 describe('Profiles and account lifecycle (e2e)', () => {
   let app: INestApplication;
 
-  const profiles = { create: jest.fn() };
+  const profiles = { create: jest.fn(), updateProfile: jest.fn() };
   const publicProfiles = { get: jest.fn() };
   const accounts = {
     softDelete: jest.fn(),
@@ -123,6 +123,46 @@ describe('Profiles and account lifecycle (e2e)', () => {
     expect(profiles.create).not.toHaveBeenCalled();
   });
 
+  it('PATCH /user/profile/:type partially updates the caller profile', async () => {
+    profiles.updateProfile.mockResolvedValue({
+      id: MENTOR_ID,
+      bio: 'Updated mentor bio.',
+      version: 2,
+    });
+
+    const response = await request(app.getHttpServer())
+      .patch('/api/v1/user/profile/mentor')
+      .send({ bio: 'A freshly updated mentor bio.' })
+      .expect(200);
+
+    expect(profiles.updateProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      'mentor',
+      expect.objectContaining({ bio: 'A freshly updated mentor bio.' }),
+      undefined,
+    );
+    expect((response.body as { version: number }).version).toBe(2);
+  });
+
+  it('PATCH /user/profile/:type rejects an unsupported profile type', async () => {
+    await request(app.getHttpServer())
+      .patch('/api/v1/user/profile/admin')
+      .send({ bio: 'A valid enough mentor bio.' })
+      .expect(400);
+
+    expect(profiles.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('PATCH /user/profile/:type rejects invalid and unknown fields', async () => {
+    const response = await request(app.getHttpServer())
+      .patch('/api/v1/user/profile/mentor')
+      .send({ bio: 'short', hacker: true })
+      .expect(400);
+
+    expect((response.body as { code: string }).code).toBe('validation_failed');
+    expect(profiles.updateProfile).not.toHaveBeenCalled();
+  });
+
   it('GET /profiles/:userId is public and returns a published profile', async () => {
     publicProfiles.get.mockResolvedValue({
       id: USER_ID,
@@ -146,7 +186,9 @@ describe('Profiles and account lifecycle (e2e)', () => {
       .get(`/api/v1/profiles/${UNKNOWN_ID}`)
       .expect(404);
 
-    await request(app.getHttpServer()).get('/api/v1/profiles/not-a-uuid').expect(400);
+    await request(app.getHttpServer())
+      .get('/api/v1/profiles/not-a-uuid')
+      .expect(400);
     expect(publicProfiles.get).toHaveBeenCalledTimes(1);
   });
 
@@ -216,7 +258,10 @@ describe('Profiles and account lifecycle (e2e)', () => {
       .patch('/api/v1/admin/mentors/featured/order')
       .send({ mentorIds: [MENTOR_ID, USER_ID] })
       .expect(200);
-    expect(featured.reorder).toHaveBeenCalledWith([MENTOR_ID, USER_ID], USER_ID);
+    expect(featured.reorder).toHaveBeenCalledWith(
+      [MENTOR_ID, USER_ID],
+      USER_ID,
+    );
 
     await request(app.getHttpServer())
       .delete(`/api/v1/admin/mentors/${MENTOR_ID}/unfeature`)
