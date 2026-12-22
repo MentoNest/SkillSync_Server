@@ -20,6 +20,7 @@ import { UsernameController } from './username/username.controller';
 import { UsernameService } from './username/username.service';
 import { UsersController } from './users.controller';
 import { UsersSearchService } from './users-search.service';
+import { UserService } from './users.service';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { UsersSearchService } from './users-search.service';
   ],
   providers: [
     UsersSearchService,
+    UserService,
     SessionInvalidationService,
     ActiveUserGuard,
     UserStatusService,
@@ -51,6 +53,7 @@ import { UsersSearchService } from './users-search.service';
     ProfileCompletenessService,
   ],
   exports: [
+    UserService,
     ActiveUserGuard,
     SessionInvalidationService,
     SuspensionService,
