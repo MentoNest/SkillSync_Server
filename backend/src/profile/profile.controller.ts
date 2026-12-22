@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   HttpCode,
   HttpStatus,
   Post,
@@ -13,7 +14,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { AuthUser } from '../auth/auth.types';
+import { AuthUser, Role } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import {
@@ -23,7 +24,7 @@ import {
   TooManyRequestsResponseDto,
   UnauthorizedResponseDto,
 } from '../common/dto/error-response.dto';
-import { CreateProfileDto } from './dto/create-profile.dto';
+import { CreateProfileDto, ProfileType } from './dto/create-profile.dto';
 import { CreateProfileResponseDto } from './dto/profile-response.dto';
 import { ProfileService } from './profile.service';
 
@@ -85,6 +86,9 @@ export class ProfileController {
     @Body() dto: CreateProfileDto,
     @CurrentUser() user: AuthUser,
   ): Promise<CreateProfileResponseDto> {
+    if (dto.profileType === ProfileType.MENTOR && !user.roles.includes(Role.MENTOR)) {
+      throw new ForbiddenException('Only users with the MENTOR role can create mentor profiles.');
+    }
     return this.profileService.createProfile(user.address, dto);
   }
 }

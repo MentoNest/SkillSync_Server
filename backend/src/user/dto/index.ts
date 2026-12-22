@@ -1,4 +1,5 @@
 export * from './portfolio-link.dto';
+export * from './mentor-profile.dto';
 export * from './create-user.dto';
 export * from './public-profile-response.dto';
 export * from './query-user.dto';
