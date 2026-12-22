@@ -109,8 +109,32 @@ describe('PublicProfilesService', () => {
   });
 
   it('serves from cache without touching the database', async () => {
-    const { service, users } = setup(null, JSON.stringify({ userId: 'u1' }));
-    await expect(service.get('u1')).resolves.toEqual({ userId: 'u1' });
+    const cached = JSON.stringify({
+      user: { id: 'u1', displayName: 'Ada', timezone: 'UTC', createdAt: '2025-01-02T00:00:00.000Z' },
+      mentor,
+      mentee: null,
+      links: [],
+    });
+    const { service, users } = setup(null, cached);
+    await expect(service.get('u1')).resolves.toMatchObject({
+      userId: 'u1',
+      joinedAtUtc: '2025-01-02T00:00:00.000Z',
+      displayTimezone: 'UTC',
+    });
     expect(users.findOne).not.toHaveBeenCalled();
+  });
+
+  it('applies Accept-Timezone over user timezone when rendering cached profile', async () => {
+    const cached = JSON.stringify({
+      user: { id: 'u1', displayName: 'Ada', timezone: 'America/New_York', createdAt: '2025-01-02T00:00:00.000Z' },
+      mentor,
+      mentee: null,
+      links: [],
+    });
+    const { service } = setup(null, cached);
+    const profile = await service.get('u1', 'Europe/Paris');
+    expect(profile.joinedAtUtc).toBe('2025-01-02T00:00:00.000Z');
+    expect(profile.joinedAtLocal).toBe('2025-01-02T01:00:00.000+01:00');
+    expect(profile.displayTimezone).toBe('Europe/Paris');
   });
 });

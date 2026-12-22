@@ -7,6 +7,7 @@ import {
   Length,
   Matches,
 } from 'class-validator';
+import { IsIanaTimezone } from '../../common/timezone/timezone.validator';
 import { USERNAME_MAX, USERNAME_MIN } from '../username/username.rules';
 
 /** Payload used to create a user account (auth, seed and admin flows). */
@@ -38,6 +39,7 @@ export class CreateUserDto {
   @IsOptional()
   @IsString()
   @Length(1, 64)
+  @IsIanaTimezone()
   timezone?: string;
 
   @IsOptional()
