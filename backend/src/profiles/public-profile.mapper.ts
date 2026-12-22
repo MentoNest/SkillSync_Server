@@ -2,6 +2,11 @@ import { MenteeProfile } from './entities/mentee-profile.entity';
 import { MentorProfile } from './entities/mentor-profile.entity';
 import { User } from '../users/entities/user.entity';
 import { PortfolioLink } from '../portfolio-links/entities/portfolio-link.entity';
+import {
+  DEFAULT_TIMEZONE,
+  formatDateForResponse,
+  resolveResponseTimezone,
+} from '../common/timezone/timezone.util';
 
 export interface PublicProfile {
   userId: string;
@@ -9,7 +14,11 @@ export interface PublicProfile {
   profileTypes: Array<'mentor' | 'mentee'>;
   isVerified: boolean;
   displayName: string | null;
+  timezone: string;
   joinedAt: string;
+  joinedAtUtc: string;
+  joinedAtLocal: string;
+  displayTimezone: string;
   mentor?: {
     avatarUrl: string | null;
     bio: string;
@@ -41,12 +50,15 @@ export function toPublicProfile(
   mentor?: MentorProfile | null,
   mentee?: MenteeProfile | null,
   links: PortfolioLink[] = [],
+  acceptTimezone?: string,
 ): PublicProfile | null {
   if (!mentor && !mentee) return null;
 
   const profileTypes: PublicProfile['profileTypes'] = [];
   if (mentor) profileTypes.push('mentor');
   if (mentee) profileTypes.push('mentee');
+  const displayTimezone = resolveResponseTimezone(acceptTimezone, user.timezone);
+  const joinedAt = formatDateForResponse(user.createdAt, displayTimezone);
 
   return {
     userId: user.id,
@@ -54,7 +66,11 @@ export function toPublicProfile(
     profileTypes,
     isVerified: mentor?.isVerified ?? false,
     displayName: user.displayName,
-    joinedAt: user.createdAt.toISOString(),
+    timezone: user.timezone ?? DEFAULT_TIMEZONE,
+    joinedAt: joinedAt.utc,
+    joinedAtUtc: joinedAt.utc,
+    joinedAtLocal: joinedAt.local,
+    displayTimezone: joinedAt.timezone,
     ...(mentor && {
       mentor: {
         avatarUrl: mentor.avatarUrl,
