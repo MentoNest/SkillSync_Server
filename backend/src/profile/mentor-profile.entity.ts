@@ -114,7 +114,7 @@ export class MentorProfile {
   totalMentoringHours!: number;
 
   @ApiProperty({ description: 'Average review rating from 0 to 5.' })
-  @Column({ name: 'average_rating', type: 'numeric', precision: 3, scale: 2, default: 0 })
+  @Column({ name: 'average_rating', type: 'double precision', default: 0 })
   averageRating!: number;
 
   @ApiProperty({ description: 'Number of reviews received.' })
