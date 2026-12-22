@@ -511,8 +511,7 @@ impl SkillSyncContract {
         new_wasm_hash: soroban_sdk::BytesN<32>,
     ) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
-        let zero_hash =
-            soroban_sdk::BytesN::from_array(&env, &[0; 32]);
+        let zero_hash = soroban_sdk::BytesN::from_array(&env, &[0; 32]);
         if new_wasm_hash == zero_hash {
             return Err(ContractError::InvalidWasmHash);
         }
@@ -637,9 +636,10 @@ impl SkillSyncContract {
             .instance()
             .get(&DataKey::TotalSessionsCount)
             .unwrap_or(0);
-        env.storage()
-            .instance()
-            .set(&DataKey::TotalSessionsCount, &total_sessions.saturating_add(1));
+        env.storage().instance().set(
+            &DataKey::TotalSessionsCount,
+            &total_sessions.saturating_add(1),
+        );
         FundsLocked {
             session_id,
             buyer,
@@ -950,9 +950,10 @@ impl SkillSyncContract {
             .instance()
             .get(&DataKey::TotalFeesCollected)
             .unwrap_or(0);
-        env.storage()
-            .instance()
-            .set(&DataKey::TotalFeesCollected, &fees.saturating_add(total_fee));
+        env.storage().instance().set(
+            &DataKey::TotalFeesCollected,
+            &fees.saturating_add(total_fee),
+        );
         if let Some(opened_ledger) = env
             .storage()
             .persistent()
