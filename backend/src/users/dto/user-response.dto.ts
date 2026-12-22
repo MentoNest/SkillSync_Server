@@ -9,6 +9,9 @@ export class UserResponseDto {
   username: string | null;
   displayName: string | null;
   avatarUrl: string | null;
+  avatarThumbnailUrl: string | null;
+  avatarSmallUrl: string | null;
+  avatarMediumUrl: string | null;
   timezone: string | null;
   locale: string | null;
   status: UserStatus;
@@ -26,6 +29,9 @@ export class UserResponseDto {
       username: user.username,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
+      avatarThumbnailUrl: user.avatarThumbnailUrl ?? null,
+      avatarSmallUrl: user.avatarSmallUrl ?? null,
+      avatarMediumUrl: user.avatarMediumUrl ?? null,
       timezone: user.timezone,
       locale: user.locale,
       status: user.status,

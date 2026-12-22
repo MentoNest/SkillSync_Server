@@ -78,6 +78,21 @@ export class User {
   @IsUrl()
   avatarUrl: string | null;
 
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  @IsOptional()
+  @IsUrl()
+  avatarThumbnailUrl: string | null;
+
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  @IsOptional()
+  @IsUrl()
+  avatarSmallUrl: string | null;
+
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  @IsOptional()
+  @IsUrl()
+  avatarMediumUrl: string | null;
+
   @Column({ type: 'varchar', length: 64, nullable: true })
   @IsOptional()
   @IsString()
