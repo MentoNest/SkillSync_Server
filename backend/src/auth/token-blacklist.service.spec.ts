@@ -36,4 +36,12 @@ describe('TokenBlacklistService', () => {
     expect(redis.get).toHaveBeenNthCalledWith(1, 'auth:blacklist:jti-1');
     expect(redis.get).toHaveBeenNthCalledWith(2, 'auth:blacklist:jti-2');
   });
+
+  it('reports user revocation only for tokens issued at or before it', async () => {
+    redis.get.mockResolvedValue('100');
+
+    await expect(service.isUserRevoked('u1', 99)).resolves.toBe(true);
+    await expect(service.isUserRevoked('u1', 101)).resolves.toBe(false);
+    expect(redis.get).toHaveBeenCalledWith('auth:user-revoked:u1');
+  });
 });

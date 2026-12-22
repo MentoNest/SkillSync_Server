@@ -23,8 +23,13 @@ describe('JwtAuthGuard', () => {
       getHandler: () => () => undefined,
       getClass: () => class {},
     } as unknown as ExecutionContext;
-    const blacklist = { isRevoked: jest.fn().mockResolvedValue(revoked) };
-    const reflector = { getAllAndOverride: jest.fn().mockReturnValue(optional) };
+    const blacklist = {
+      isRevoked: jest.fn().mockResolvedValue(revoked),
+      isUserRevoked: jest.fn().mockResolvedValue(false),
+    };
+    const reflector = {
+      getAllAndOverride: jest.fn().mockReturnValue(optional),
+    };
     const guard = new JwtAuthGuard(
       new JwtStrategy(jwt),
       blacklist as never,
@@ -43,12 +48,15 @@ describe('JwtAuthGuard', () => {
     const token = await jwt.signAsync(claims, { expiresIn: 60 });
     const { guard, context, request } = setup(`Bearer ${token}`);
     await expect(guard.canActivate(context)).resolves.toBe(true);
-    expect(request.user).toEqual({
-      id: 'u1',
-      wallet: 'GABC',
-      roles: ['mentor'],
-      jti: 'jti-1',
-    });
+    expect(request.user).toEqual(
+      expect.objectContaining({
+        id: 'u1',
+        wallet: 'GABC',
+        roles: ['mentor'],
+        jti: 'jti-1',
+        iat: expect.any(Number),
+      }),
+    );
   });
 
   it('rejects a missing token', async () => {
@@ -92,6 +100,21 @@ describe('JwtAuthGuard', () => {
       code: 'token_revoked',
     });
     expect(blacklist.isRevoked).toHaveBeenCalledWith('jti-1');
+  });
+
+  it('rejects a token revoked for all user sessions', async () => {
+    const token = await jwt.signAsync(claims, { expiresIn: 60 });
+    const { guard, context, blacklist } = setup(`Bearer ${token}`);
+    blacklist.isUserRevoked.mockResolvedValue(true);
+
+    expect(await codeOf(guard.canActivate(context))).toEqual({
+      status: 401,
+      code: 'token_revoked',
+    });
+    expect(blacklist.isUserRevoked).toHaveBeenCalledWith(
+      'u1',
+      expect.any(Number),
+    );
   });
 
   it('lets anonymous callers through in optional mode', async () => {

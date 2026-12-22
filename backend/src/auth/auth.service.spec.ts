@@ -110,7 +110,10 @@ describe('AuthService', () => {
     const { nonce } = await service.createNonce({ walletAddress });
     const key = [...redis.store.keys()][0];
     const stored = JSON.parse(redis.store.get(key)!);
-    redis.store.set(key, JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }));
+    redis.store.set(
+      key,
+      JSON.stringify({ ...stored, expiresAt: Date.now() - 1 }),
+    );
 
     await expect(
       service.login({ walletAddress, nonce, signature: sign(nonce) }),
@@ -151,9 +154,23 @@ describe('AuthService', () => {
     });
 
     const tokens = await service.refresh(refreshToken);
-    expect((await jwt.verifyAsync(tokens.accessToken)).roles).toEqual(['admin']);
+    expect((await jwt.verifyAsync(tokens.accessToken)).roles).toEqual([
+      'admin',
+    ]);
     await expect(service.refresh(accessToken)).rejects.toMatchObject({
       status: 401,
+    });
+  });
+
+  it('records a global session revocation for the user', async () => {
+    const { service, redis, audit } = setup();
+
+    await service.revokeAll('user-1');
+
+    expect(redis.store.get('auth:user-revoked:user-1')).toBeDefined();
+    expect(audit.record).toHaveBeenCalledWith({
+      action: 'auth.revoke_all',
+      actorId: 'user-1',
     });
   });
 });

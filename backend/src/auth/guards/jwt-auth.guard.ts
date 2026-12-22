@@ -52,6 +52,12 @@ export class JwtAuthGuard implements CanActivate {
         ErrorCode.TokenRevoked,
       );
     }
+    if (await this.blacklist.isUserRevoked(payload.sub, payload.iat)) {
+      throw new AppUnauthorizedException(
+        'Token has been revoked',
+        ErrorCode.TokenRevoked,
+      );
+    }
     return this.strategy.toUser(payload);
   }
 }

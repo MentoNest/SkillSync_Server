@@ -112,6 +112,17 @@ export class AuthService {
     await this.audit.record({ action: 'auth.logout', actorId: userId });
   }
 
+  /** Revokes every token issued to the user before this request. */
+  async revokeAll(userId: string): Promise<void> {
+    const revokedAt = Math.floor(Date.now() / 1000);
+    await this.redis.set(
+      `auth:user-revoked:${userId}`,
+      String(revokedAt),
+      REFRESH_TOKEN_TTL_SECONDS,
+    );
+    await this.audit.record({ action: 'auth.revoke_all', actorId: userId });
+  }
+
   private async verifyAndLoadUser(
     dto: LoginDto,
     raw: string | null,
