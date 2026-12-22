@@ -15,6 +15,7 @@ import { PortfolioLinksModule } from './portfolio-links/portfolio-links.module';
 import { ThrottlerModule } from './common/throttler/throttler.module';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
+import { IndexerModule } from './indexer/indexer.module';
 import { MentorsModule } from './mentors/mentors.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { ProfilesModule } from './profiles/profiles.module';
@@ -44,6 +45,7 @@ import { VerificationModule } from './verification/verification.module';
     SessionsModule,
     ChatModule,
     AdminDashboardModule,
+    IndexerModule,
   ],
   controllers: [AppController],
   providers: [AppService],

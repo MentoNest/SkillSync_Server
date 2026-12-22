@@ -16,6 +16,10 @@ export interface ValidatedEnvironment {
   stellarNetwork?: (typeof STELLAR_NETWORKS)[number];
   dbSynchronize: boolean;
   dbMigrationsRun: boolean;
+  sorobanRpcUrl?: string;
+  sorobanContractId?: string;
+  indexerPollIntervalMs: number;
+  indexerStartLedger: number;
 }
 
 function parseInteger(
@@ -89,6 +93,31 @@ export function validateEnvironment(
     errors.push(`STELLAR_NETWORK must be one of: ${STELLAR_NETWORKS.join(', ')}`);
   }
 
+  const sorobanRpcUrl = env.SOROBAN_RPC_URL?.trim();
+  if (sorobanRpcUrl && !/^https?:\/\//i.test(sorobanRpcUrl)) {
+    errors.push('SOROBAN_RPC_URL must start with http:// or https://');
+  }
+  const sorobanContractId = env.SOROBAN_CONTRACT_ID?.trim();
+  if (sorobanContractId && !/^C[A-Z2-7]{55}$/.test(sorobanContractId)) {
+    errors.push('SOROBAN_CONTRACT_ID must be a valid Stellar contract address');
+  }
+  const indexerPollIntervalMs = parseInteger(
+    env.INDEXER_POLL_INTERVAL_MS,
+    'INDEXER_POLL_INTERVAL_MS',
+    5_000,
+    1_000,
+    3_600_000,
+    errors,
+  );
+  const indexerStartLedger = parseInteger(
+    env.INDEXER_START_LEDGER,
+    'INDEXER_START_LEDGER',
+    0,
+    0,
+    4_294_967_295,
+    errors,
+  );
+
   const corsOrigins = (env.CORS_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())
@@ -143,5 +172,9 @@ export function validateEnvironment(
     stellarNetwork,
     dbSynchronize,
     dbMigrationsRun,
+    sorobanRpcUrl,
+    sorobanContractId,
+    indexerPollIntervalMs,
+    indexerStartLedger,
   };
 }

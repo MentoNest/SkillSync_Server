@@ -117,6 +117,8 @@ enum DataKey {
     Completion(Bytes),
     FeeBps,
     WasmHash,
+    /// Off-chain relay endpoint configured by the admin via `set_webhook`.
+    WebhookUrl,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
@@ -377,6 +379,15 @@ pub struct TreasuryUpdated {
     pub updated_by: Address,
 }
 
+/// Emitted when the admin configures (or clears) the off-chain relay endpoint.
+/// The indexer watches this event to learn where to POST relayed payloads.
+#[soroban_sdk::contractevent(topics = ["WebhookUpdated"])]
+pub struct WebhookUpdated {
+    pub url: String,
+    pub updated_by: Address,
+    pub timestamp: u64,
+}
+
 #[contract]
 pub struct SkillSyncContract;
 
@@ -541,6 +552,30 @@ impl SkillSyncContract {
 
     pub fn get_max_session_duration(env: Env) -> u32 {
         max_duration(&env)
+    }
+
+    /// Configures the off-chain webhook the indexer relays events to.
+    ///
+    /// Only the contract admin may call it; the stored admin is required to
+    /// authorize the invocation. An empty URL clears the endpoint and stops
+    /// relaying. Emits `WebhookUpdated` so the indexer can pick the URL up.
+    pub fn set_webhook(env: Env, url: String) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let admin = read_admin(&env).ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::WebhookUrl, &url);
+        WebhookUpdated {
+            url,
+            updated_by: admin,
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// View: the currently configured relay endpoint, if any.
+    pub fn get_webhook(env: Env) -> Option<String> {
+        env.storage().instance().get(&DataKey::WebhookUrl)
     }
 
     pub fn lock_funds(

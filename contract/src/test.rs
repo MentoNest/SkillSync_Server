@@ -2,7 +2,7 @@
 
 use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _};
-use soroban_sdk::{vec, Address, BytesN, Env, String};
+use soroban_sdk::{vec, Address, BytesN, Env, Event, String};
 
 #[test]
 fn hello_returns_greeting() {
@@ -124,4 +124,56 @@ fn capped_fee_handles_the_largest_token_amount() {
     env.as_contract(&id, || {
         assert_eq!(fee_for(&env, i128::MAX), Ok(i128::MAX / 10));
     });
+}
+
+#[test]
+fn admin_sets_and_reads_the_relay_webhook() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+
+    client.initialize(&admin, &Address::generate(&env));
+    assert_eq!(client.get_webhook(), None);
+
+    let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
+    client.set_webhook(&url);
+
+    assert_eq!(client.get_webhook(), Some(url));
+}
+
+#[test]
+fn set_webhook_emits_a_structured_webhook_updated_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin, &Address::generate(&env));
+
+    let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
+    client.set_webhook(&url);
+
+    let emitted = WebhookUpdated {
+        url,
+        updated_by: admin,
+        timestamp: env.ledger().timestamp(),
+    };
+    let events = env.events().all().events();
+    assert_eq!(events.last(), Some(&emitted.to_xdr(&env, &contract_id)));
+}
+
+#[test]
+fn set_webhook_requires_admin_authorization() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(SkillSyncContract, ());
+    let client = SkillSyncContractClient::new(&env, &contract_id);
+    client.initialize(&Address::generate(&env), &Address::generate(&env));
+
+    env.set_auths(&[]);
+    let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
+    assert!(client.try_set_webhook(&url).is_err());
+    assert_eq!(client.get_webhook(), None);
 }
