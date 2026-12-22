@@ -98,6 +98,10 @@ export class MentorProfile {
   @Column({ type: 'int', nullable: true })
   featuredOrder: number | null;
 
+  /** Incremented on every significant (field-changing) profile update. */
+  @Column({ type: 'int', default: 1 })
+  version: number;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 
