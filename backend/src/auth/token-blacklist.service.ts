@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service';
 
 const key = (jti: string) => `auth:blacklist:${jti}`;
+const userKey = (userId: string) => `auth:user-revoked:${userId}`;
 
 @Injectable()
 export class TokenBlacklistService {
@@ -15,5 +16,11 @@ export class TokenBlacklistService {
 
   async isRevoked(jti: string): Promise<boolean> {
     return (await this.redis.get(key(jti))) !== null;
+  }
+
+  async isUserRevoked(userId: string, issuedAt?: number): Promise<boolean> {
+    const revokedAt = await this.redis.get(userKey(userId));
+    if (revokedAt === null) return false;
+    return issuedAt === undefined || issuedAt <= Number(revokedAt);
   }
 }
