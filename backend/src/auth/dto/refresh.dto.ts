@@ -3,10 +3,10 @@ import { IsJWT } from 'class-validator';
 
 export class RefreshDto {
   @ApiProperty({
-    description: 'The refresh token issued by POST /auth/login or a previous POST /auth/refresh. ' +
-      'Each refresh token is single-use; a new pair is returned on success.',
-    example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJHRFFQMktQ...',
+    description: 'JWT refresh token issued by the login endpoint',
+    example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.example.refresh-token',
+    format: 'JWT',
   })
   @IsJWT()
-  refreshToken!: string;
+  refreshToken: string;
 }

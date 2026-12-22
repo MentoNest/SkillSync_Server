@@ -1,23 +1,26 @@
 import { Injectable } from '@nestjs/common';
-import { PassportStrategy } from '@nestjs/passport';
-import type { Request } from 'express';
-import { Strategy } from 'passport-custom';
-import { InvalidCredentialsException } from '../../common/errors/app-exceptions';
-import { AuthService } from '../auth.service';
-import { AuthUser } from '../auth.types';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 
-/** Authenticates a request body `{ address, signature }` against the wallet's pending nonce. */
+/** Verifies that a Stellar wallet signed a message. Works on mainnet and testnet. */
 @Injectable()
-export class WalletStrategy extends PassportStrategy(Strategy, 'wallet') {
-  constructor(private readonly auth: AuthService) {
-    super();
+export class WalletStrategy {
+  isValidAddress(walletAddress: string): boolean {
+    return StrKey.isValidEd25519PublicKey(walletAddress);
   }
 
-  async validate(req: Request): Promise<AuthUser> {
-    const { address, signature } = (req.body ?? {}) as { address?: unknown; signature?: unknown };
-    if (typeof address !== 'string' || typeof signature !== 'string') {
-      throw new InvalidCredentialsException('address and signature are required');
+  verify(
+    walletAddress: string,
+    message: string,
+    signatureBase64: string,
+  ): boolean {
+    if (!this.isValidAddress(walletAddress)) return false;
+    try {
+      return Keypair.fromPublicKey(walletAddress).verify(
+        Buffer.from(message, 'utf8'),
+        Buffer.from(signatureBase64, 'base64'),
+      );
+    } catch {
+      return false;
     }
-    return this.auth.verifyWallet(address, signature);
   }
 }

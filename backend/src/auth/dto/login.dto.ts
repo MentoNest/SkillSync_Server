@@ -1,25 +1,23 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBase64, IsString, Matches, MaxLength } from 'class-validator';
-import { STELLAR_ADDRESS } from './nonce.dto';
+import { IsNotEmpty, IsString, Matches } from 'class-validator';
+import { NonceDto } from './nonce.dto';
 
-export class LoginDto {
+export class LoginDto extends NonceDto {
   @ApiProperty({
-    description: 'Stellar wallet public key that owns the pending nonce.',
-    example: 'GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37',
-    pattern: '^G[A-Z2-7]{55}$',
+    description: 'Single-use challenge issued by the nonce endpoint',
+    example: 'f9f3f35db3f6b524cb75db65fd0fc46d7b8ce91c9d0d2e3bd',
   })
   @IsString()
-  @Matches(STELLAR_ADDRESS, { message: 'address must be a valid Stellar public key' })
-  address!: string;
+  @IsNotEmpty()
+  nonce: string;
 
   @ApiProperty({
-    description:
-      'Base64-encoded ED25519 signature of the exact login message returned by POST /auth/nonce. ' +
-      'The nonce is consumed on first use and cannot be replayed.',
-    example: 'ABC123+/base64signaturehere==',
-    maxLength: 128,
+    description: 'Base64-encoded Ed25519 signature of the nonce',
+    example: 'MEUCIQDz6YF5jYMn2p9m8A8VrMZQY3V0Y2K1hNzN4mR2rU8QYQ==',
+    format: 'base64',
   })
-  @IsBase64()
-  @MaxLength(128)
-  signature!: string;
+  @Matches(/^[A-Za-z0-9+/]+={0,2}$/, {
+    message: 'signature must be base64 encoded',
+  })
+  signature: string;
 }

@@ -1,54 +1,59 @@
-import { NestFactory } from '@nestjs/core';
+import { VersioningType } from '@nestjs/common';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
-import { DatabaseHealthService } from './database/database-health.service';
+import { validateEnvironment } from './config/environment';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { ResponseInterceptor } from './common/response/response.interceptor';
+import { setupGracefulShutdown } from './common/shutdown/graceful-shutdown';
+import { createValidationPipe } from './common/validation/validation.pipe';
 
 async function bootstrap() {
+  const env = validateEnvironment(process.env);
   const app = await NestFactory.create(AppModule);
+  setupGracefulShutdown(app);
+  app.setGlobalPrefix('api');
+  app.enableVersioning({ type: VersioningType.URI });
+  app.useGlobalPipes(createValidationPipe());
+  app.useGlobalInterceptors(new ResponseInterceptor(app.get(Reflector)));
+  app.useGlobalFilters(new AllExceptionsFilter());
 
-  // Expose interactive Swagger UI at /api/docs in every environment except production.
-  if (process.env.NODE_ENV !== 'production') {
-    const swaggerConfig = new DocumentBuilder()
-      .setTitle('SkillSync API')
-      .setDescription(
-        'REST API for the SkillSync platform. ' +
-          'Authentication is wallet-based (Stellar ED25519): request a nonce, sign it, exchange the signature for JWT tokens.',
-      )
-      .setVersion('1.0')
-      .addTag('Authentication', 'Wallet login and token lifecycle endpoints.')
-      .addTag('Wallet', 'Nonce issuance for Stellar wallet sign-in.')
-      .addTag('Session Management', 'Token refresh and revocation.')
-      .addTag('Users', 'Username, display name, and public profile endpoints.')
-      .addTag('Profiles', 'Mentor and mentee profile creation and management.')
-      .addTag('Admin', 'Admin-only endpoints. Require the ADMIN role.')
-      .addBearerAuth(
-        {
-          type: 'http',
-          scheme: 'bearer',
-          bearerFormat: 'JWT',
-          description:
-            'Paste the accessToken returned by POST /auth/login. ' +
-            'Format: Bearer <token>',
-          name: 'Authorization',
-          in: 'header',
-        },
-        'Bearer Auth',
-      )
-      .build();
-
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
+  if (!env.isProduction) {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle('SkillSync API')
+        .setDescription('SkillSync authentication and application API')
+        .setVersion('1')
+        .addBearerAuth(
+          {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+            description: 'Enter a valid SkillSync access token',
+          },
+          'Bearer Auth',
+        )
+        .addTag(
+          'Authentication',
+          'Wallet-based authentication and token exchange',
+        )
+        .addTag('Wallet', 'Stellar wallet challenge generation')
+        .addTag(
+          'Session Management',
+          'Current-session logout and global session revocation',
+        )
+        .build(),
+    );
     SwaggerModule.setup('api/docs', app, document, {
-      swaggerOptions: {
-        persistAuthorization: true,
-        tagsSorter: 'alpha',
-        operationsSorter: 'alpha',
-      },
-      customSiteTitle: 'SkillSync API Docs',
+      swaggerOptions: { persistAuthorization: true },
     });
   }
 
-  // Refuse to start serving if the database does not answer.
-  await app.get(DatabaseHealthService).verify();
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(env.port);
 }
-bootstrap();
+
+bootstrap().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});
