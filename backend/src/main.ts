@@ -1,6 +1,8 @@
 import { VersioningType } from '@nestjs/common';
 import { NestFactory, Reflector } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { join } from 'path';
 import { AppModule } from './app.module';
 import { validateEnvironment } from './config/environment';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
@@ -10,13 +12,14 @@ import { createValidationPipe } from './common/validation/validation.pipe';
 
 async function bootstrap() {
   const env = validateEnvironment(process.env);
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   setupGracefulShutdown(app);
   app.setGlobalPrefix('api');
   app.enableVersioning({ type: VersioningType.URI });
   app.useGlobalPipes(createValidationPipe());
   app.useGlobalInterceptors(new ResponseInterceptor(app.get(Reflector)));
   app.useGlobalFilters(new AllExceptionsFilter());
+  app.useStaticAssets(join(process.cwd(), 'uploads'), { prefix: '/uploads/' });
 
   if (!env.isProduction) {
     const document = SwaggerModule.createDocument(

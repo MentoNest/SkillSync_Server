@@ -21,6 +21,9 @@ import { UsernameService } from './username/username.service';
 import { UsersController } from './users.controller';
 import { UsersSearchService } from './users-search.service';
 import { UserService } from './users.service';
+import { AvatarController } from './avatar/avatar.controller';
+import { AvatarService } from './avatar/avatar.service';
+import { AVATAR_STORAGE, createAvatarStorage } from './avatar/avatar.storage';
 
 @Module({
   imports: [
@@ -39,6 +42,7 @@ import { UserService } from './users.service';
     SuspensionController,
     UsernameController,
     CompletenessController,
+    AvatarController,
   ],
   providers: [
     UsersSearchService,
@@ -51,6 +55,8 @@ import { UserService } from './users.service';
     UsernameService,
     ProfileIdentifierPipe,
     ProfileCompletenessService,
+    AvatarService,
+    { provide: AVATAR_STORAGE, useFactory: createAvatarStorage },
   ],
   exports: [
     UserService,
@@ -60,6 +66,8 @@ import { UserService } from './users.service';
     UsernameService,
     ProfileIdentifierPipe,
     ProfileCompletenessService,
+    AvatarService,
+    { provide: AVATAR_STORAGE, useFactory: createAvatarStorage },
   ],
 })
 export class UsersModule {}
