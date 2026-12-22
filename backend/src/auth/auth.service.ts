@@ -1,135 +1,219 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { Keypair } from '@stellar/stellar-sdk';
+import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes, randomUUID } from 'crypto';
-import { InvalidCredentialsException, TokenExpiredException } from '../common/errors/app-exceptions';
-import { RedisNamespace } from '../redis/redis.config';
+import { Repository } from 'typeorm';
+import { AuditService } from '../audit/audit.service';
+import {
+  AppUnauthorizedException,
+  ErrorCode,
+} from '../common/exceptions/app.exceptions';
 import { RedisService } from '../redis/redis.service';
-import { AUTH_CONFIG, AuthConfig, AuthUser, JwtPayload, Role, TokenPair } from './auth.types';
+import { User } from '../users/entities/user.entity';
+import { JwtPayload, TokenPair } from './auth.types';
+import { LoginDto } from './dto/login.dto';
+import { NonceDto, StellarNetwork } from './dto/nonce.dto';
+import { JwtStrategy } from './strategies/jwt.strategy';
+import { WalletStrategy } from './strategies/wallet.strategy';
 
-export function loginMessage(address: string, nonce: string): string {
-  return `SkillSync login\nAddress: ${address}\nNonce: ${nonce}`;
+export const NONCE_TTL_SECONDS = Number(process.env.NONCE_TTL_SECONDS ?? 300);
+export const LOGIN_ATTEMPT_LIMIT = 10;
+export const LOGIN_ATTEMPT_WINDOW_SECONDS = 15 * 60;
+export const ACCESS_TOKEN_TTL_SECONDS = Number(
+  process.env.JWT_ACCESS_TTL_SECONDS ?? 15 * 60,
+);
+export const REFRESH_TOKEN_TTL_SECONDS = Number(
+  process.env.JWT_REFRESH_TTL_SECONDS ?? 7 * 24 * 60 * 60,
+);
+
+interface StoredNonce {
+  nonce: string;
+  network: StellarNetwork;
+  expiresAt: number;
 }
+
+const nonceKey = (wallet: string) => `auth:nonce:${wallet}`;
+const attemptsKey = (wallet: string) => `auth:login-attempts:${wallet}`;
 
 @Injectable()
 export class AuthService {
-  private readonly audit = new Logger('AuthAudit');
-
   constructor(
-    private readonly jwt: JwtService,
+    @InjectRepository(User) private readonly users: Repository<User>,
     private readonly redis: RedisService,
-    @Inject(AUTH_CONFIG) private readonly config: AuthConfig,
+    private readonly jwt: JwtService,
+    private readonly wallet: WalletStrategy,
+    private readonly jwtStrategy: JwtStrategy,
+    private readonly audit: AuditService,
   ) {}
 
-  /** Issues a single-use nonce for the wallet and the exact message it must sign. */
-  async createNonce(address: string): Promise<{ nonce: string; message: string; expiresIn: number }> {
-    const nonce = randomBytes(16).toString('hex');
-    await this.redis.set(RedisNamespace.SESSION, `nonce:${address}`, nonce, this.config.nonceTtlSeconds);
-    this.audit.log(`nonce_issued address=${address}`);
-    return { nonce, message: loginMessage(address, nonce), expiresIn: this.config.nonceTtlSeconds };
+  /** Issues a single-use nonce the wallet must sign. */
+  async createNonce(dto: NonceDto) {
+    const network = this.resolveNetwork(dto.network);
+    const nonce = randomBytes(32).toString('hex');
+    const stored: StoredNonce = {
+      nonce,
+      network,
+      expiresAt: Date.now() + NONCE_TTL_SECONDS * 1000,
+    };
+    await this.redis.set(
+      nonceKey(dto.walletAddress),
+      JSON.stringify(stored),
+      NONCE_TTL_SECONDS,
+    );
+    return { nonce, network, expiresIn: NONCE_TTL_SECONDS };
   }
 
-  /**
-   * Verifies the signature over the stored nonce. The nonce is consumed whether or not
-   * the signature is valid, so it cannot be replayed or brute-forced.
-   */
-  async verifyWallet(address: string, signature: string): Promise<AuthUser> {
-    const key = `nonce:${address}`;
-    const nonce = await this.redis.get(RedisNamespace.SESSION, key);
-    if (!nonce) {
-      this.audit.warn(`login_failed address=${address} reason=no_nonce`);
-      throw new InvalidCredentialsException('No active nonce for this address; request a new one');
-    }
-    await this.redis.del(RedisNamespace.SESSION, key);
+  async login(dto: LoginDto, ip?: string): Promise<TokenPair> {
+    await this.enforceAttemptLimit(dto.walletAddress);
 
-    let valid = false;
+    // The nonce is consumed on every attempt, successful or not.
+    const raw = await this.redis.getdel(nonceKey(dto.walletAddress));
     try {
-      valid = Keypair.fromPublicKey(address).verify(
-        Buffer.from(loginMessage(address, nonce), 'utf8'),
-        Buffer.from(signature, 'base64'),
-      );
-    } catch {
-      valid = false;
-    }
-    if (!valid) {
-      this.audit.warn(`login_failed address=${address} reason=bad_signature`);
-      throw new InvalidCredentialsException('Signature verification failed');
-    }
-    return { address, roles: this.rolesFor(address), jti: '' };
-  }
-
-  async login(address: string, signature: string): Promise<TokenPair> {
-    return this.issueForUser(await this.verifyWallet(address, signature));
-  }
-
-  /** Issues tokens for a wallet that has already been verified (e.g. by the wallet guard). */
-  async issueForUser(user: AuthUser): Promise<TokenPair> {
-    const tokens = await this.issueTokens(user.address, user.roles);
-    this.audit.log(`login_succeeded address=${user.address}`);
-    return tokens;
-  }
-
-  /** Rotates the refresh token: the presented one stops working. */
-  async refresh(refreshToken: string): Promise<TokenPair> {
-    let payload: JwtPayload;
-    try {
-      payload = await this.jwt.verifyAsync<JwtPayload>(refreshToken, { secret: this.config.jwtSecret });
+      const user = await this.verifyAndLoadUser(dto, raw);
+      await this.audit.record({
+        action: 'auth.login.success',
+        actorId: user.id,
+        targetId: dto.walletAddress,
+        metadata: { ip },
+      });
+      return this.issueTokens(user);
     } catch (error) {
-      if (error instanceof Error && error.name === 'TokenExpiredError') throw new TokenExpiredException();
-      throw new InvalidCredentialsException('Invalid refresh token');
+      await this.audit.record({
+        action: 'auth.login.failure',
+        targetId: dto.walletAddress,
+        metadata: {
+          ip,
+          reason: error instanceof Error ? error.message : 'unknown',
+        },
+      });
+      throw error;
     }
-    if (payload.type !== 'refresh') throw new InvalidCredentialsException('Invalid refresh token');
+  }
 
-    const stored = await this.redis.get(RedisNamespace.SESSION, `refresh:${payload.jti}`);
-    if (stored !== payload.sub) {
-      this.audit.warn(`refresh_rejected address=${payload.sub} reason=unknown_or_used`);
-      throw new InvalidCredentialsException('Refresh token is no longer valid');
+  async refresh(refreshToken: string): Promise<TokenPair> {
+    const payload = await this.jwtStrategy.verify(refreshToken, 'refresh');
+    const user = await this.users.findOne({ where: { id: payload.sub } });
+    if (!user) {
+      throw new AppUnauthorizedException('User no longer exists');
     }
-    await this.redis.del(RedisNamespace.SESSION, `refresh:${payload.jti}`);
-    const tokens = await this.issueTokens(payload.sub, this.rolesFor(payload.sub));
-    this.audit.log(`token_refreshed address=${payload.sub}`);
-    return tokens;
+    return this.issueTokens(user);
   }
 
-  /** Revokes the current access token and the session's refresh token. */
-  async logout(user: AuthUser, refreshToken?: string): Promise<void> {
-    await this.redis.set(RedisNamespace.BLACKLIST, user.jti, '1', this.config.accessTtlSeconds);
-    if (refreshToken) {
-      try {
-        const payload = await this.jwt.verifyAsync<JwtPayload>(refreshToken, { secret: this.config.jwtSecret });
-        if (payload.sub === user.address) {
-          await this.redis.del(RedisNamespace.SESSION, `refresh:${payload.jti}`);
-        }
-      } catch {
-        // An unusable refresh token needs no revocation.
-      }
+  /** Revokes the presented access token until its natural expiry. */
+  async logout(userId: string, jti?: string, iat?: number): Promise<void> {
+    if (jti) {
+      const issuedAt = iat ?? Math.floor(Date.now() / 1000);
+      const ttl = Math.max(
+        1,
+        issuedAt + ACCESS_TOKEN_TTL_SECONDS - Math.floor(Date.now() / 1000),
+      );
+      await this.redis.set(`auth:blacklist:${jti}`, '1', ttl);
     }
-    this.audit.log(`logout address=${user.address}`);
+    await this.audit.record({ action: 'auth.logout', actorId: userId });
   }
 
-  async isRevoked(jti: string): Promise<boolean> {
-    return this.redis.exists(RedisNamespace.BLACKLIST, jti);
-  }
-
-  rolesFor(address: string): Role[] {
-    const roles = [Role.USER];
-    if (this.config.mentorAddresses.includes(address)) roles.push(Role.MENTOR);
-    if (this.config.adminAddresses.includes(address)) roles.push(Role.ADMIN);
-    return roles;
-  }
-
-  private async issueTokens(address: string, roles: Role[]): Promise<TokenPair> {
-    const accessJti = randomUUID();
-    const refreshJti = randomUUID();
-    const accessToken = await this.jwt.signAsync(
-      { sub: address, roles, type: 'access', jti: accessJti } satisfies JwtPayload,
-      { secret: this.config.jwtSecret, expiresIn: this.config.accessTtlSeconds },
+  /** Revokes every token issued to the user before this request. */
+  async revokeAll(userId: string): Promise<void> {
+    const revokedAt = Math.floor(Date.now() / 1000);
+    await this.redis.set(
+      `auth:user-revoked:${userId}`,
+      String(revokedAt),
+      REFRESH_TOKEN_TTL_SECONDS,
     );
-    const refreshToken = await this.jwt.signAsync(
-      { sub: address, roles, type: 'refresh', jti: refreshJti } satisfies JwtPayload,
-      { secret: this.config.jwtSecret, expiresIn: this.config.refreshTtlSeconds },
-    );
-    await this.redis.set(RedisNamespace.SESSION, `refresh:${refreshJti}`, address, this.config.refreshTtlSeconds);
-    return { accessToken, refreshToken, expiresIn: this.config.accessTtlSeconds };
+    await this.audit.record({ action: 'auth.revoke_all', actorId: userId });
+  }
+
+  private async verifyAndLoadUser(
+    dto: LoginDto,
+    raw: string | null,
+  ): Promise<User> {
+    if (!raw) {
+      throw new AppUnauthorizedException(
+        'Nonce is missing or already used',
+        ErrorCode.NonceExpired,
+      );
+    }
+    const stored = JSON.parse(raw) as StoredNonce;
+    if (stored.expiresAt <= Date.now()) {
+      throw new AppUnauthorizedException(
+        'Nonce has expired',
+        ErrorCode.NonceExpired,
+      );
+    }
+    const network = dto.network ?? stored.network;
+    if (stored.nonce !== dto.nonce || stored.network !== network) {
+      throw new AppUnauthorizedException(
+        'Nonce does not match the issued challenge',
+        ErrorCode.InvalidSignature,
+      );
+    }
+    if (!this.wallet.verify(dto.walletAddress, dto.nonce, dto.signature)) {
+      throw new AppUnauthorizedException(
+        'Signature verification failed',
+        ErrorCode.InvalidSignature,
+      );
+    }
+
+    let user = await this.users.findOne({
+      where: { walletAddress: dto.walletAddress },
+    });
+    if (!user) {
+      user = this.users.create({
+        walletAddress: dto.walletAddress,
+        roles: [],
+      });
+    }
+    user.lastLoginAt = new Date();
+    return this.users.save(user);
+  }
+
+  private async enforceAttemptLimit(walletAddress: string): Promise<void> {
+    const key = attemptsKey(walletAddress);
+    const attempts = await this.redis.incr(key);
+    if (attempts === 1) {
+      await this.redis.expire(key, LOGIN_ATTEMPT_WINDOW_SECONDS);
+    }
+    if (attempts > LOGIN_ATTEMPT_LIMIT) {
+      throw new HttpException(
+        {
+          message: 'Too many login attempts, try again later',
+          error: 'Too Many Requests',
+          code: ErrorCode.TooManyAttempts,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private resolveNetwork(requested?: StellarNetwork): StellarNetwork {
+    const allowed = process.env.STELLAR_NETWORK as StellarNetwork | undefined;
+    const network = requested ?? allowed ?? 'testnet';
+    if (allowed && network !== allowed) {
+      throw new AppUnauthorizedException(
+        `This server only accepts ${allowed} wallets`,
+      );
+    }
+    return network;
+  }
+
+  private async issueTokens(user: User): Promise<TokenPair> {
+    const base = {
+      sub: user.id,
+      wallet: user.walletAddress,
+      roles: (user.roles ?? []).map((role) => role.name),
+      status: user.status,
+    };
+    const access: JwtPayload = { ...base, type: 'access', jti: randomUUID() };
+    const refresh: JwtPayload = { ...base, type: 'refresh', jti: randomUUID() };
+    return {
+      accessToken: await this.jwt.signAsync(access, {
+        expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+      }),
+      refreshToken: await this.jwt.signAsync(refresh, {
+        expiresIn: REFRESH_TOKEN_TTL_SECONDS,
+      }),
+      tokenType: 'Bearer',
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+    };
   }
 }

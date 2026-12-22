@@ -1,16 +1,43 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, Matches } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIn, IsOptional, Matches } from 'class-validator';
 
-/** Stellar account public key (G..., 56 chars of base32). */
-export const STELLAR_ADDRESS = /^G[A-Z2-7]{55}$/;
+export const STELLAR_PUBLIC_KEY_PATTERN = /^G[A-Z2-7]{55}$/;
+export const STELLAR_NETWORKS = ['mainnet', 'testnet'] as const;
+export type StellarNetwork = (typeof STELLAR_NETWORKS)[number];
 
-export class NonceDto {
-  @ApiProperty({
-    description: 'Stellar wallet public key (ED25519) that will sign the login message.',
-    example: 'GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37',
-    pattern: '^G[A-Z2-7]{55}$',
+export class NonceQueryDto {
+  @ApiPropertyOptional({
+    description: 'Stellar network for which the challenge is generated',
+    enum: STELLAR_NETWORKS,
+    example: 'testnet',
   })
-  @IsString()
-  @Matches(STELLAR_ADDRESS, { message: 'address must be a valid Stellar public key' })
-  address!: string;
+  @IsOptional()
+  @IsIn(STELLAR_NETWORKS)
+  network?: StellarNetwork;
+}
+
+export class NonceDto extends NonceQueryDto {
+  @ApiProperty({
+    description:
+      'Stellar public key that will sign the authentication challenge',
+    example: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV',
+    pattern: STELLAR_PUBLIC_KEY_PATTERN.source,
+  })
+  @Matches(STELLAR_PUBLIC_KEY_PATTERN, {
+    message: 'walletAddress must be a valid Stellar public key',
+  })
+  walletAddress: string;
+}
+
+export class NonceParamsDto {
+  @ApiProperty({
+    description:
+      'Stellar public key that will sign the authentication challenge',
+    example: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV',
+    pattern: STELLAR_PUBLIC_KEY_PATTERN.source,
+  })
+  @Matches(STELLAR_PUBLIC_KEY_PATTERN, {
+    message: 'wallet must be a valid Stellar public key',
+  })
+  wallet: string;
 }

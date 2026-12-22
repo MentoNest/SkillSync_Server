@@ -1,28 +1,46 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
-import { PassportModule } from '@nestjs/passport';
-import { RedisModule } from '../redis/redis.module';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Role } from '../users/entities/role.entity';
+import { User } from '../users/entities/user.entity';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { AUTH_CONFIG, buildAuthConfig } from './auth.types';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
-import { WalletAuthGuard } from './guards/wallet-auth.guard';
+import { TokenBlacklistService } from './token-blacklist.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { WalletStrategy } from './strategies/wallet.strategy';
 
 @Module({
-  imports: [PassportModule, JwtModule.register({}), RedisModule],
+  imports: [
+    TypeOrmModule.forFeature([User, Role]),
+    JwtModule.registerAsync({
+      useFactory: () => {
+        const secret = process.env.JWT_SECRET;
+        if (!secret) {
+          throw new Error('JWT_SECRET must be set');
+        }
+        return { secret };
+      },
+    }),
+  ],
   controllers: [AuthController],
   providers: [
-    { provide: AUTH_CONFIG, useFactory: () => buildAuthConfig((key) => process.env[key]) },
     AuthService,
-    JwtStrategy,
-    WalletStrategy,
     JwtAuthGuard,
     RolesGuard,
-    WalletAuthGuard,
+    JwtStrategy,
+    WalletStrategy,
+    TokenBlacklistService,
   ],
-  exports: [AuthService, JwtAuthGuard, RolesGuard, WalletAuthGuard, JwtStrategy, WalletStrategy],
+  exports: [
+    AuthService,
+    JwtAuthGuard,
+    RolesGuard,
+    JwtStrategy,
+    WalletStrategy,
+    TokenBlacklistService,
+    JwtModule,
+  ],
 })
 export class AuthModule {}

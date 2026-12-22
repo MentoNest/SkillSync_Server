@@ -1,137 +1,107 @@
 import {
   BadRequestException,
   ForbiddenException,
-  HttpException,
   NotFoundException,
-  UnauthorizedException,
 } from '@nestjs/common';
-import { IsInt, IsString, Min, validate, ValidateNested, ValidationError } from 'class-validator';
-import { plainToInstance, Type } from 'class-transformer';
+import type { Request } from 'express';
 import {
-  BusinessRuleException,
-  DuplicateResourceException,
-  InvalidCredentialsException,
-  ResourceNotFoundException,
-  TokenExpiredException,
-  ValidationFailedException,
-} from '../errors/app-exceptions';
-import { codeForStatus, ErrorCode } from '../errors/error-codes';
+  AppUnauthorizedException,
+  ErrorCode,
+} from '../exceptions/app.exceptions';
 import { AllExceptionsFilter } from './all-exceptions.filter';
-import { formatValidationErrors } from './validation';
+import {
+  formatValidationErrors,
+  validationExceptionFactory,
+} from './validation-errors';
 
-function run(exception: unknown, production = false) {
-  const filter = new AllExceptionsFilter(production);
-  const json = jest.fn();
-  const response = { locals: {} as Record<string, unknown>, status: jest.fn().mockReturnThis(), json };
-  const request = { id: 'req-1', method: 'GET', url: '/x?y=1', originalUrl: '/x?y=1', headers: {} };
-  const host = { switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }) };
-  filter.catch(exception, host as never);
-  return { body: json.mock.calls[0][0], response };
-}
+const request = {
+  url: '/api/v1/things',
+  headers: { 'x-request-id': 'req-1' },
+} as unknown as Request;
 
 describe('AllExceptionsFilter', () => {
-  it('answers every error with the same shape', () => {
-    const { body, response } = run(new NotFoundException('Mentor missing'));
+  const filter = new AllExceptionsFilter();
+  const originalEnv = process.env.NODE_ENV;
+  afterEach(() => {
+    process.env.NODE_ENV = originalEnv;
+  });
 
-    expect(response.status).toHaveBeenCalledWith(404);
-    expect(body).toEqual({
+  it('maps known HTTP exceptions with the standard envelope', () => {
+    const body = filter.buildBody(new NotFoundException('nope'), request);
+    expect(body).toMatchObject({
       statusCode: 404,
-      message: 'Mentor missing',
+      message: 'nope',
       error: 'Not Found',
-      code: 'NOT_FOUND',
-      timestamp: expect.any(String),
-      path: '/x?y=1',
+      code: 'not_found',
+      path: '/api/v1/things',
       requestId: 'req-1',
     });
-    expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false);
+    expect(new Date(body.timestamp).toISOString()).toBe(body.timestamp);
   });
 
-  it('maps known exception classes to status and error code', () => {
-    expect(run(new UnauthorizedException()).body).toMatchObject({ statusCode: 401, code: 'UNAUTHORIZED' });
-    expect(run(new ForbiddenException()).body).toMatchObject({ statusCode: 403, code: 'FORBIDDEN' });
-    expect(run(new HttpException('slow down', 429)).body).toMatchObject({ statusCode: 429, code: 'RATE_LIMITED', error: 'Too Many Requests' });
+  it('keeps custom error codes from app exceptions', () => {
+    const body = filter.buildBody(
+      new AppUnauthorizedException('bad sig', ErrorCode.InvalidSignature),
+      request,
+    );
+    expect(body.statusCode).toBe(401);
+    expect(body.code).toBe('invalid_signature');
   });
 
-  it('uses the custom exceptions codes', () => {
-    expect(run(new InvalidCredentialsException()).body).toMatchObject({ statusCode: 401, code: 'INVALID_CREDENTIALS' });
-    expect(run(new TokenExpiredException()).body).toMatchObject({ statusCode: 401, code: 'TOKEN_EXPIRED' });
-    expect(run(new DuplicateResourceException('Email in use')).body).toMatchObject({ statusCode: 409, code: 'CONFLICT', message: 'Email in use' });
-    expect(run(new ResourceNotFoundException('Session', 's1')).body.message).toBe('Session "s1" was not found');
-    expect(run(new BusinessRuleException('Too late', ErrorCode.UNPROCESSABLE)).body).toMatchObject({ statusCode: 422 });
-  });
-
-  it('joins array messages from the built-in pipes', () => {
-    const { body } = run(new BadRequestException(['a must be a string', 'b must be a number']));
-    expect(body.message).toBe('a must be a string; b must be a number');
-  });
-
-  it('turns unknown errors into a generic 500 without leaking internals', () => {
-    const { body, response } = run(new Error('password=hunter2 failed at db.ts:12'), true);
-
-    expect(response.status).toHaveBeenCalledWith(500);
-    expect(body).toMatchObject({ statusCode: 500, message: 'Internal server error', code: 'INTERNAL_ERROR' });
-    expect(JSON.stringify(body)).not.toContain('hunter2');
+  it('hides internals of unknown errors', () => {
+    process.env.NODE_ENV = 'production';
+    const body = filter.buildBody(new Error('db password leaked'), request);
+    expect(body.statusCode).toBe(500);
+    expect(body.message).toBe('Internal server error');
     expect(body.stack).toBeUndefined();
   });
 
-  it('includes a stack trace only outside production', () => {
-    expect(run(new Error('boom'), false).body.stack).toContain('boom');
-    expect(run(new Error('boom'), true).body.stack).toBeUndefined();
-    expect(run('a thrown string', false).body).toMatchObject({ statusCode: 500, message: 'Internal server error' });
+  it('exposes stack traces outside production only', () => {
+    process.env.NODE_ENV = 'development';
+    expect(
+      filter.buildBody(new Error('boom'), request).stack,
+    ).toBeDefined();
+    process.env.NODE_ENV = 'production';
+    expect(
+      filter.buildBody(new ForbiddenException(), request).stack,
+    ).toBeUndefined();
   });
 
-  it('leaves the handled error for the request logger', () => {
-    const error = new Error('boom');
-    expect(run(error).response.locals.error).toBe(error);
-  });
-
-  it('falls back to the request id header when the logger did not set one', () => {
-    const filter = new AllExceptionsFilter(true);
-    const body = filter.buildBody(new NotFoundException(), { url: '/z', headers: { 'x-request-id': 'abc' } } as never);
-    expect(body.requestId).toBe('abc');
-    expect(body.path).toBe('/z');
-  });
-});
-
-describe('validation errors', () => {
-  class Address {
-    @IsString() city!: string;
-  }
-  class Dto {
-    @IsString() name!: string;
-    @IsInt() @Min(1) age!: number;
-    @ValidateNested() @Type(() => Address) address!: Address;
-  }
-
-  async function errorsFor(payload: unknown): Promise<ValidationError[]> {
-    return validate(plainToInstance(Dto, payload));
-  }
-
-  it('maps each field to a list of readable messages, including nested fields', async () => {
-    const formatted = formatValidationErrors(await errorsFor({ name: 5, age: 0, address: { city: 1 } }));
-
-    expect(formatted).toEqual(
-      expect.arrayContaining([
-        { field: 'name', errors: ['name must be a string'] },
-        { field: 'age', errors: ['age must not be less than 1'] },
-        { field: 'address.city', errors: ['city must be a string'] },
-      ]),
-    );
-  });
-
-  it('is returned as { field, errors } by the filter', async () => {
-    const exception = new ValidationFailedException(formatValidationErrors(await errorsFor({ name: 5, age: 3, address: { city: 'x' } })));
-    const { body } = run(exception);
-
-    expect(body).toMatchObject({ statusCode: 400, message: 'Validation failed', code: 'VALIDATION_FAILED' });
-    expect(body.errors).toEqual([{ field: 'name', errors: ['name must be a string'] }]);
+  it('returns null requestId when none was assigned', () => {
+    const body = filter.buildBody(new BadRequestException('x'), {
+      url: '/x',
+      headers: {},
+    } as unknown as Request);
+    expect(body.requestId).toBeNull();
   });
 });
 
-describe('codeForStatus', () => {
-  it('maps statuses and falls back by class', () => {
-    expect(codeForStatus(404)).toBe(ErrorCode.NOT_FOUND);
-    expect(codeForStatus(418)).toBe(ErrorCode.BAD_REQUEST);
-    expect(codeForStatus(502)).toBe(ErrorCode.INTERNAL_ERROR);
+describe('validation error formatting', () => {
+  it('flattens nested errors into field/errors pairs', () => {
+    const result = formatValidationErrors([
+      { property: 'name', constraints: { isString: 'name must be a string' } },
+      {
+        property: 'address',
+        children: [
+          { property: 'city', constraints: { isNotEmpty: 'city required' } },
+        ],
+      },
+    ] as never);
+    expect(result).toEqual([
+      { field: 'name', errors: ['name must be a string'] },
+      { field: 'address.city', errors: ['city required'] },
+    ]);
+  });
+
+  it('builds a 400 with the validation_failed code', () => {
+    const exception = validationExceptionFactory([
+      { property: 'a', constraints: { isString: 'a must be a string' } },
+    ] as never);
+    const body = new AllExceptionsFilter().buildBody(exception, request);
+    expect(body.statusCode).toBe(400);
+    expect(body.code).toBe('validation_failed');
+    expect(body.errors).toEqual([
+      { field: 'a', errors: ['a must be a string'] },
+    ]);
   });
 });

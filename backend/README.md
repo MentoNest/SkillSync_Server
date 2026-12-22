@@ -25,6 +25,35 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## API versioning
+
+The API uses URI path versioning under the `/api` prefix. Version 1 is the
+current version; for example, the root endpoint is available at
+`GET /api/v1`. Requests to unversioned paths or versions without a controller
+return `404`. The API does not redirect unversioned requests.
+
+Add a separately versioned controller when introducing a breaking change (for
+example, `@Controller({ path: 'resource', version: '2' })`). Keep the previous
+version available during its deprecation window.
+
+To mark a version deprecated, set `DEPRECATED_API_VERSIONS` to a comma-separated
+list of version numbers without the `v` prefix (for example,
+`DEPRECATED_API_VERSIONS=1`). Requests to those versions receive
+`Deprecation: true` and generate a warning log. No version is deprecated by
+default.
+
+Provide at least **6 months' notice** from enabling deprecation before removing
+that version. Communicate the successor version and removal date when the
+deprecation starts.
+
+## Profile change history
+
+Administrators can retrieve a user's profile history with
+`GET /api/v1/admin/users/:userId/profile-history`. Entries contain JSON old and
+new values, the changed field, profile type, actor, reason, and a millisecond-
+precision timestamp. Sensitive profile fields are redacted. History is
+append-only and retained indefinitely.
+
 ## Project setup
 
 ```bash
@@ -56,18 +85,6 @@ $ npm run test:e2e
 # test coverage
 $ npm run test:cov
 ```
-
-## Admin startup seed
-
-Before starting the server, apply database migrations (`npm run migration:run`) so the
-`roles`, `users`, and `user_roles` tables exist. On application bootstrap, the server
-creates the `admin` role with wildcard (`*`) permissions if missing, creates the user
-configured by `DEFAULT_ADMIN_WALLET` if missing, and assigns that user the admin role.
-These operations run in one transaction and can be safely repeated.
-
-Set `DISABLE_SEED=true` to skip this step. When seeding is enabled,
-`DEFAULT_ADMIN_WALLET` is required. Configure a test-only wallet in test environments;
-the seed reads the same variable there and never supplies a production-wallet fallback.
 
 ## Deployment
 

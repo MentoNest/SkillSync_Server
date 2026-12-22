@@ -7,107 +7,93 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { FieldError, ValidationFailedException } from '../errors/app-exceptions';
-import { codeForStatus, ErrorCode } from '../errors/error-codes';
+import { ErrorCode, STATUS_ERROR_CODES } from '../exceptions/app.exceptions';
+import { FieldErrors } from './validation-errors';
 
 export interface ErrorResponseBody {
+  success: false;
   statusCode: number;
   message: string;
   error: string;
-  code: ErrorCode | string;
+  code: string;
   timestamp: string;
   path: string;
-  requestId: string;
-  errors?: FieldError[];
+  requestId: string | null;
+  errors?: FieldErrors[];
   stack?: string;
 }
 
-const STATUS_TEXT: Record<number, string> = {
-  400: 'Bad Request',
-  401: 'Unauthorized',
-  403: 'Forbidden',
-  404: 'Not Found',
-  409: 'Conflict',
-  422: 'Unprocessable Entity',
-  429: 'Too Many Requests',
-  500: 'Internal Server Error',
-  503: 'Service Unavailable',
-};
-
-function messageFrom(response: unknown, fallback: string): string {
-  if (typeof response === 'string') return response;
-  if (response && typeof response === 'object') {
-    const message = (response as { message?: unknown }).message;
-    if (Array.isArray(message)) return message.map(String).join('; ');
-    if (typeof message === 'string') return message;
-  }
-  return fallback;
-}
-
-/**
- * Catches everything the application throws and answers with one JSON shape:
- * `{ statusCode, message, error, code, timestamp, path, requestId }` (plus `errors` for
- * validation failures). Unknown errors become a generic 500 without internals, and stack
- * traces are only included outside production.
- */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
-  private readonly logger = new Logger('ExceptionFilter');
-
-  constructor(private readonly production: boolean = process.env.NODE_ENV === 'production') {}
+  private readonly logger = new Logger(AllExceptionsFilter.name);
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
-    const request = ctx.getRequest<Request & { id?: string }>();
+    const request = ctx.getRequest<Request>();
     const response = ctx.getResponse<Response>();
 
     const body = this.buildBody(exception, request);
-    // The request logger picks this up to log server errors with their stack.
-    response.locals = { ...(response.locals ?? {}), error: exception };
 
     if (body.statusCode >= 500) {
       this.logger.error(
-        `${request.method} ${request.url} -> ${body.statusCode}: ${exception instanceof Error ? exception.message : String(exception)}`,
-        exception instanceof Error ? exception.stack : undefined,
+        `${request.method} ${request.url} -> ${body.statusCode}`,
+        exception instanceof Error ? exception.stack : String(exception),
       );
     }
+
     response.status(body.statusCode).json(body);
   }
 
-  buildBody(exception: unknown, request: Request & { id?: string }): ErrorResponseBody {
-    const timestamp = new Date().toISOString();
-    const path = request.originalUrl ?? request.url;
-    const requestId = request.id ?? String(request.headers?.['x-request-id'] ?? 'unknown');
+  buildBody(exception: unknown, request: Request): ErrorResponseBody {
+    const isProduction = process.env.NODE_ENV === 'production';
+    const requestId = request.headers?.['x-request-id'];
+    const base = {
+      timestamp: new Date().toISOString(),
+      path: request.url,
+      requestId: typeof requestId === 'string' ? requestId : null,
+    };
 
     if (exception instanceof HttpException) {
-      const status = exception.getStatus();
+      const statusCode = exception.getStatus();
       const raw = exception.getResponse();
-      const object = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-      const body: ErrorResponseBody = {
-        statusCode: status,
-        message: messageFrom(raw, exception.message),
-        error: typeof object.error === 'string' ? object.error : (STATUS_TEXT[status] ?? 'Error'),
-        code: typeof object.code === 'string' ? object.code : codeForStatus(status),
-        timestamp,
-        path,
-        requestId,
+      const payload =
+        typeof raw === 'string'
+          ? { message: raw }
+          : (raw as Record<string, unknown>);
+      const message = Array.isArray(payload.message)
+        ? payload.message.join('; ')
+        : String(payload.message ?? exception.message);
+
+      return {
+        success: false,
+        statusCode,
+        message,
+        error:
+          typeof payload.error === 'string'
+            ? payload.error
+            : (HttpStatus[statusCode] ?? 'Error'),
+        code:
+          typeof payload.code === 'string'
+            ? payload.code
+            : (STATUS_ERROR_CODES[statusCode] ?? ErrorCode.BadRequest),
+        ...base,
+        ...(Array.isArray(payload.errors)
+          ? { errors: payload.errors as FieldErrors[] }
+          : {}),
+        ...(!isProduction && exception.stack ? { stack: exception.stack } : {}),
       };
-      if (exception instanceof ValidationFailedException) body.errors = exception.fieldErrors;
-      if (status >= 500 && !this.production && exception.stack) body.stack = exception.stack;
-      return body;
     }
 
-    // Unknown error: never expose its message or internals.
-    const body: ErrorResponseBody = {
+    // Unknown errors: never leak internals outside non-production.
+    const stack = exception instanceof Error ? exception.stack : undefined;
+    return {
+      success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       message: 'Internal server error',
-      error: STATUS_TEXT[HttpStatus.INTERNAL_SERVER_ERROR],
-      code: ErrorCode.INTERNAL_ERROR,
-      timestamp,
-      path,
-      requestId,
+      error: 'Internal Server Error',
+      code: ErrorCode.Internal,
+      ...base,
+      ...(!isProduction && stack ? { stack } : {}),
     };
-    if (!this.production && exception instanceof Error && exception.stack) body.stack = exception.stack;
-    return body;
   }
 }

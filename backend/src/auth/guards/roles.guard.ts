@@ -1,22 +1,22 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { AuthUser, Role } from '../auth.types';
+import { AppForbiddenException } from '../../common/exceptions/app.exceptions';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { AuthenticatedRequest } from './jwt-auth.guard';
 
-/** Use after `JwtAuthGuard`. Routes without `@Roles()` are open to any authenticated user. */
 @Injectable()
 export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const required = this.reflector.getAllAndOverride<Role[] | undefined>(ROLES_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const required = this.reflector.getAllAndOverride<string[] | undefined>(
+      ROLES_KEY,
+      [context.getHandler(), context.getClass()],
+    );
     if (!required?.length) return true;
 
-    const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
-    if (user?.roles?.some((role) => required.includes(role))) return true;
-    throw new ForbiddenException('Insufficient role');
+    const user = context.switchToHttp().getRequest<AuthenticatedRequest>().user;
+    if (user?.roles.some((role) => required.includes(role))) return true;
+    throw new AppForbiddenException('Insufficient role for this resource');
   }
 }

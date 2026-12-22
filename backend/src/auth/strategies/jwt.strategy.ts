@@ -1,26 +1,45 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { PassportStrategy } from '@nestjs/passport';
-import { ExtractJwt, Strategy } from 'passport-jwt';
-import { InvalidCredentialsException } from '../../common/errors/app-exceptions';
-import { AuthService } from '../auth.service';
-import { AUTH_CONFIG, AuthConfig, AuthUser, JwtPayload } from '../auth.types';
+import { Injectable } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import {
+  AppUnauthorizedException,
+  ErrorCode,
+} from '../../common/exceptions/app.exceptions';
+import { AuthUser, JwtPayload } from '../auth.types';
 
 @Injectable()
-export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
-  constructor(
-    @Inject(AUTH_CONFIG) config: AuthConfig,
-    private readonly auth: AuthService,
-  ) {
-    super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      secretOrKey: config.jwtSecret,
-      ignoreExpiration: false,
-    });
+export class JwtStrategy {
+  constructor(private readonly jwt: JwtService) {}
+
+  extractToken(authorization?: string): string | null {
+    if (!authorization) return null;
+    const [scheme, token] = authorization.split(' ');
+    return scheme?.toLowerCase() === 'bearer' && token ? token : null;
   }
 
-  async validate(payload: JwtPayload): Promise<AuthUser> {
-    if (payload.type !== 'access') throw new InvalidCredentialsException('Access token required');
-    if (await this.auth.isRevoked(payload.jti)) throw new InvalidCredentialsException('Token has been revoked');
-    return { address: payload.sub, roles: payload.roles ?? [], jti: payload.jti };
+  async verify(token: string, type: JwtPayload['type']): Promise<JwtPayload> {
+    let payload: JwtPayload;
+    try {
+      payload = await this.jwt.verifyAsync<JwtPayload>(token);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TokenExpiredError') {
+        throw new AppUnauthorizedException('Token has expired', ErrorCode.TokenExpired);
+      }
+      throw new AppUnauthorizedException('Invalid token', ErrorCode.InvalidToken);
+    }
+    if (payload.type !== type) {
+      throw new AppUnauthorizedException(`Expected a ${type} token`);
+    }
+    return payload;
+  }
+
+  toUser(payload: JwtPayload): AuthUser {
+    return {
+      id: payload.sub,
+      wallet: payload.wallet,
+      roles: payload.roles,
+      jti: payload.jti,
+      status: payload.status,
+      iat: payload.iat,
+    };
   }
 }

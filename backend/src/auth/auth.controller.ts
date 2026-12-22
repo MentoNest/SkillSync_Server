@@ -1,164 +1,242 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
 import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+  UsePipes,
+  ValidationPipe,
+} from '@nestjs/common';
+import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
+  ApiForbiddenResponse,
+  ApiInternalServerErrorResponse,
+  ApiNoContentResponse,
+  ApiOkResponse,
   ApiOperation,
-  ApiResponse,
+  ApiParam,
+  ApiQuery,
   ApiTags,
+  ApiTooManyRequestsResponse,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { CurrentUser } from '../common/auth/auth-user';
+import type { AuthUser } from '../common/auth/auth-user';
+import { validationExceptionFactory } from '../common/filters/validation-errors';
+import { AuthService } from './auth.service';
 import {
   ErrorResponseDto,
-  ForbiddenResponseDto,
-  InternalServerErrorResponseDto,
-  TooManyRequestsResponseDto,
-  UnauthorizedResponseDto,
-} from '../common/dto/error-response.dto';
-import { AuthService } from './auth.service';
-import { AuthUser } from './auth.types';
-import { CurrentUser } from './decorators/current-user.decorator';
-import {
-  LoginDto,
-  NonceDto,
   NonceResponseDto,
-  RefreshDto,
-  TokenPairResponseDto,
-} from './dto';
+  TokenPairDto,
+} from './dto/auth-response.dto';
+import { LoginDto } from './dto/login.dto';
+import {
+  NonceDto,
+  NonceParamsDto,
+  NonceQueryDto,
+  STELLAR_NETWORKS,
+} from './dto/nonce.dto';
+import { RefreshDto } from './dto/refresh.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { WalletAuthGuard } from './guards/wallet-auth.guard';
 
+@Controller({ path: 'auth', version: '1' })
 @ApiTags('Authentication')
-@Controller('auth')
+@UsePipes(
+  new ValidationPipe({
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transform: true,
+    exceptionFactory: validationExceptionFactory,
+  }),
+)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
-  // ─── Wallet ─────────────────────────────────────────────────────────────────
-
-  @ApiTags('Wallet')
-  @ApiOperation({
-    summary: 'Request a login nonce',
-    description:
-      'Issues a single-use nonce tied to the given Stellar wallet address. ' +
-      'The response includes the exact UTF-8 message the wallet must sign with its ED25519 private key. ' +
-      'The nonce expires after 5 minutes (configurable) and is consumed on the first login attempt, ' +
-      'whether or not the signature is valid.',
-    operationId: 'requestNonce',
-  })
-  @ApiBody({ type: NonceDto })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Nonce issued successfully.',
-    type: NonceResponseDto,
-  })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: 'Request body failed validation (e.g. address is not a valid Stellar public key).',
-    type: ErrorResponseDto,
-  })
-  @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: 'Rate limit exceeded.', type: TooManyRequestsResponseDto })
-  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: 'Unexpected server error.', type: InternalServerErrorResponseDto })
   @Post('nonce')
   @HttpCode(HttpStatus.OK)
-  nonce(@Body() dto: NonceDto): Promise<NonceResponseDto> {
-    return this.auth.createNonce(dto.address);
-  }
-
-  // ─── Authentication ──────────────────────────────────────────────────────────
-
+  @ApiTags('Wallet')
   @ApiOperation({
-    summary: 'Log in with a wallet signature',
+    summary: 'Create a wallet authentication challenge',
     description:
-      'Authenticates a Stellar wallet by verifying the ED25519 signature over the nonce message ' +
-      'returned by POST /auth/nonce. On success, issues an access/refresh token pair. ' +
-      'The nonce is consumed regardless of outcome and cannot be reused.',
-    operationId: 'login',
+      'Creates a single-use nonce for a Stellar wallet. The nonce expires after the configured lifetime and must be signed by the wallet before login.',
   })
-  @ApiBody({ type: LoginDto })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Authentication successful. Returns a short-lived access token and a single-use refresh token.',
-    type: TokenPairResponseDto,
-  })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: 'Request body failed validation.',
+  @ApiBody({ type: NonceDto })
+  @ApiOkResponse({ description: 'Nonce created', type: NonceResponseDto })
+  @ApiBadRequestResponse({
+    description: 'Invalid wallet or network',
     type: ErrorResponseDto,
   })
-  @ApiResponse({
-    status: HttpStatus.UNAUTHORIZED,
-    description: 'Signature is invalid, the nonce has already been used, or no nonce exists for this address.',
-    type: UnauthorizedResponseDto,
+  @ApiInternalServerErrorResponse({
+    description: 'Nonce could not be created',
+    type: ErrorResponseDto,
   })
-  @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: 'Rate limit exceeded.', type: TooManyRequestsResponseDto })
-  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: 'Unexpected server error.', type: InternalServerErrorResponseDto })
+  nonce(@Body() dto: NonceDto) {
+    return this.auth.createNonce(dto);
+  }
+
+  @Get('nonce/:wallet')
+  @HttpCode(HttpStatus.OK)
+  @ApiTags('Wallet')
+  @ApiOperation({
+    summary: 'Create a wallet authentication challenge',
+    description:
+      'Creates a single-use nonce for the supplied Stellar wallet address. The wallet signs this challenge to prove ownership during login.',
+  })
+  @ApiParam({
+    name: 'wallet',
+    description: 'Stellar public key for the wallet',
+    example: 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV',
+  })
+  @ApiQuery({
+    name: 'network',
+    required: false,
+    enum: STELLAR_NETWORKS,
+    description: 'Stellar network for the challenge',
+    example: 'testnet',
+  })
+  @ApiOkResponse({ description: 'Nonce created', type: NonceResponseDto })
+  @ApiBadRequestResponse({
+    description: 'Invalid wallet or network',
+    type: ErrorResponseDto,
+  })
+  @ApiInternalServerErrorResponse({
+    description: 'Nonce could not be created',
+    type: ErrorResponseDto,
+  })
+  nonceByWallet(
+    @Param() params: NonceParamsDto,
+    @Query() query: NonceQueryDto,
+  ) {
+    return this.auth.createNonce({
+      walletAddress: params.wallet,
+      network: query.network,
+    });
+  }
+
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(WalletAuthGuard)
-  login(@Body() _dto: LoginDto, @CurrentUser() user: AuthUser): Promise<TokenPairResponseDto> {
-    return this.auth.issueForUser(user);
-  }
-
-  // ─── Session Management ──────────────────────────────────────────────────────
-
-  @ApiTags('Session Management')
   @ApiOperation({
-    summary: 'Rotate tokens',
+    summary: 'Authenticate a Stellar wallet',
     description:
-      'Exchanges a valid refresh token for a new access/refresh token pair. ' +
-      'The presented refresh token is immediately invalidated (single-use rotation), ' +
-      'so concurrent refresh calls with the same token will result in one success and one 401.',
-    operationId: 'refreshTokens',
+      'Consumes the issued nonce and verifies the wallet signature. A valid signature creates or updates the user and returns access and refresh tokens.',
   })
-  @ApiBody({ type: RefreshDto })
-  @ApiResponse({
-    status: HttpStatus.OK,
-    description: 'Token pair rotated successfully.',
-    type: TokenPairResponseDto,
+  @ApiBody({ type: LoginDto })
+  @ApiOkResponse({
+    description: 'Authentication succeeded',
+    type: TokenPairDto,
   })
-  @ApiResponse({
-    status: HttpStatus.BAD_REQUEST,
-    description: 'refreshToken is not a valid JWT string.',
+  @ApiBadRequestResponse({
+    description: 'Malformed login request',
     type: ErrorResponseDto,
   })
-  @ApiResponse({
-    status: HttpStatus.UNAUTHORIZED,
-    description: 'Refresh token is expired, has already been used, or was issued for a different token type.',
-    type: UnauthorizedResponseDto,
+  @ApiUnauthorizedResponse({
+    description: 'Nonce or signature is invalid',
+    type: ErrorResponseDto,
   })
-  @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: 'Rate limit exceeded.', type: TooManyRequestsResponseDto })
-  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: 'Unexpected server error.', type: InternalServerErrorResponseDto })
+  @ApiForbiddenResponse({
+    description: 'Wallet is not permitted on this network',
+    type: ErrorResponseDto,
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'Login attempt limit exceeded',
+    type: ErrorResponseDto,
+  })
+  @ApiInternalServerErrorResponse({
+    description: 'Authentication failed',
+    type: ErrorResponseDto,
+  })
+  login(@Body() dto: LoginDto, @Req() request: Request) {
+    return this.auth.login(dto, request.ip);
+  }
+
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  refresh(@Body() dto: RefreshDto): Promise<TokenPairResponseDto> {
+  @ApiOperation({
+    summary: 'Rotate authentication tokens',
+    description:
+      'Verifies the refresh token and issues a new access/refresh token pair for the current user.',
+  })
+  @ApiBody({ type: RefreshDto })
+  @ApiOkResponse({ description: 'Tokens refreshed', type: TokenPairDto })
+  @ApiBadRequestResponse({
+    description: 'Malformed refresh request',
+    type: ErrorResponseDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'Refresh token is invalid or expired',
+    type: ErrorResponseDto,
+  })
+  @ApiForbiddenResponse({
+    description: 'Refresh is not permitted',
+    type: ErrorResponseDto,
+  })
+  @ApiInternalServerErrorResponse({
+    description: 'Token rotation failed',
+    type: ErrorResponseDto,
+  })
+  refresh(@Body() dto: RefreshDto) {
     return this.auth.refresh(dto.refreshToken);
   }
 
-  @ApiTags('Session Management')
-  @ApiBearerAuth('Bearer Auth')
-  @ApiOperation({
-    summary: 'Log out',
-    description:
-      'Revokes the caller\'s current access token by adding its JTI to the blacklist, and ' +
-      'optionally invalidates the accompanying refresh token if supplied in the body. ' +
-      'Requires a valid Bearer access token in the Authorization header.',
-    operationId: 'logout',
-  })
-  @ApiBody({ type: RefreshDto, required: false, description: 'Optionally supply the refresh token to invalidate it immediately.' })
-  @ApiResponse({ status: HttpStatus.NO_CONTENT, description: 'Logged out successfully. No response body.' })
-  @ApiResponse({
-    status: HttpStatus.UNAUTHORIZED,
-    description: 'Access token is missing, expired, or already revoked.',
-    type: UnauthorizedResponseDto,
-  })
-  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: 'Insufficient role.', type: ForbiddenResponseDto })
-  @ApiResponse({ status: HttpStatus.TOO_MANY_REQUESTS, description: 'Rate limit exceeded.', type: TooManyRequestsResponseDto })
-  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: 'Unexpected server error.', type: InternalServerErrorResponseDto })
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(JwtAuthGuard)
-  async logout(
-    @CurrentUser() user: AuthUser,
-    @Body() body: Partial<RefreshDto>,
-  ): Promise<void> {
-    await this.auth.logout(user, body?.refreshToken);
+  @ApiTags('Session Management')
+  @ApiBearerAuth('Bearer Auth')
+  @ApiOperation({
+    summary: 'Log out the current session',
+    description:
+      'Revokes the access token presented in the Authorization header. Other sessions remain active.',
+  })
+  @ApiNoContentResponse({ description: 'Current access token revoked' })
+  @ApiUnauthorizedResponse({
+    description: 'Access token is missing or invalid',
+    type: ErrorResponseDto,
+  })
+  @ApiForbiddenResponse({
+    description: 'Session logout is forbidden',
+    type: ErrorResponseDto,
+  })
+  @ApiInternalServerErrorResponse({
+    description: 'Logout failed',
+    type: ErrorResponseDto,
+  })
+  async logout(@CurrentUser() user: AuthUser) {
+    await this.auth.logout(user.id, user.jti, user.iat);
+  }
+
+  @Post('revoke-all')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(JwtAuthGuard)
+  @ApiTags('Session Management')
+  @ApiBearerAuth('Bearer Auth')
+  @ApiOperation({
+    summary: 'Revoke all user sessions',
+    description:
+      'Revokes every access and refresh token issued to the authenticated user before this request. The current token is revoked as part of the operation.',
+  })
+  @ApiNoContentResponse({ description: 'All user sessions revoked' })
+  @ApiUnauthorizedResponse({
+    description: 'Access token is missing or invalid',
+    type: ErrorResponseDto,
+  })
+  @ApiForbiddenResponse({
+    description: 'Session revocation is forbidden',
+    type: ErrorResponseDto,
+  })
+  @ApiInternalServerErrorResponse({
+    description: 'Session revocation failed',
+    type: ErrorResponseDto,
+  })
+  async revokeAll(@CurrentUser() user: AuthUser) {
+    await this.auth.revokeAll(user.id);
   }
 }
