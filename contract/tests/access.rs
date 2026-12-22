@@ -1,7 +1,8 @@
 mod common;
 use common::Pool;
 use skillsync_contract::{
-    ContractError as Error, FundsLocked, Initialized, SessionStatus, DISPUTE_WINDOW,
+    admin_payload_for_fee, ContractError as Error, FundsLocked, Initialized, SessionStatus,
+    DISPUTE_WINDOW,
 };
 use soroban_sdk::{
     testutils::{Address as _, Events, Ledger},
@@ -13,8 +14,8 @@ fn readiness_and_lock_metadata_are_indexable() {
     let p = Pool::new();
     let c = p.client();
     let ready = Initialized {
-        admin: p.admin.clone(),
-        treasury: p.treasury.clone(),
+        admins: soroban_sdk::vec![&p.env, p.admin.clone(), p.admin2.clone()],
+        threshold: 2,
         dispute_window: DISPUTE_WINDOW,
     };
     assert_eq!(
@@ -22,7 +23,11 @@ fn readiness_and_lock_metadata_are_indexable() {
         &[ready.to_xdr(&p.env, &p.id)]
     );
     assert_eq!(
-        c.try_initialize(&p.admin, &p.treasury),
+        c.try_initialize(
+            &soroban_sdk::vec![&p.env, p.admin.clone(), p.admin2.clone()],
+            &2,
+            &p.treasury
+        ),
         Err(Ok(Error::AlreadyInitialized))
     );
     assert!(p.env.events().all().events().is_empty());
@@ -42,6 +47,31 @@ fn readiness_and_lock_metadata_are_indexable() {
         &[locked.to_xdr(&p.env, &p.id)]
     );
     assert_eq!(p.balance(&p.id), 250);
+}
+
+#[test]
+fn set_admins_bootstraps_the_multisig_without_a_legacy_single_admin() {
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(skillsync_contract::SkillSyncContract, ());
+    let client = skillsync_contract::SkillSyncContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let second_admin = Address::generate(&env);
+    let admins = soroban_sdk::vec![&env, admin.clone(), second_admin.clone()];
+
+    client.set_admins(&admins, &2);
+    assert_eq!(client.get_admin(), Some(admin.clone()));
+
+    let payload = admin_payload_for_fee(&env, 425);
+    let proposal_id = client.get_admin_proposal_id(&payload);
+    client.submit_admin_proposal(&second_admin, &proposal_id, &payload);
+    assert_eq!(
+        client.try_set_platform_fee(&second_admin, &425),
+        Err(Ok(Error::ProposalNotApproved))
+    );
+    client.approve_admin_proposal(&admin, &proposal_id);
+    client.set_platform_fee(&second_admin, &425);
+    assert_eq!(client.get_platform_fee(), 425);
 }
 
 #[test]
@@ -75,6 +105,7 @@ fn admin_and_session_roles_are_not_interchangeable() {
     );
     c.open_dispute(&id, &p.buyer, &reason);
     assert_eq!(c.try_resolve_dispute(&id, &p.buyer, &0, &1000), denied);
+    p.approve_dispute(&id, 0, 1000);
     c.resolve_dispute(&id, &p.admin, &0, &1000);
     let second = p.lock(2, 500);
     c.open_dispute(&second, &p.seller, &reason);
@@ -92,6 +123,53 @@ fn zero_wasm_hash_is_rejected() {
         c.try_upgrade(&p.admin, &zero_hash),
         Err(Ok(Error::InvalidWasmHash))
     );
+}
+
+#[test]
+fn critical_actions_need_distinct_admin_approvals() {
+    let p = Pool::new();
+    let c = p.client();
+    let payload = admin_payload_for_fee(&p.env, 375);
+    let proposal_id = c.get_admin_proposal_id(&payload);
+
+    c.submit_admin_proposal(&p.admin, &proposal_id, &payload);
+    assert_eq!(
+        c.try_set_platform_fee(&p.admin, &375),
+        Err(Ok(Error::ProposalNotApproved))
+    );
+    assert_eq!(
+        c.try_approve_admin_proposal(&p.admin, &proposal_id),
+        Err(Ok(Error::ProposalAlreadyApproved))
+    );
+    c.approve_admin_proposal(&p.admin2, &proposal_id);
+    c.set_platform_fee(&p.admin, &375);
+    assert_eq!(c.get_platform_fee(), 375);
+    assert_eq!(
+        c.try_set_platform_fee(&p.admin, &375),
+        Err(Ok(Error::InvalidProposal))
+    );
+}
+
+#[test]
+fn treasury_and_duration_changes_are_bound_to_approved_payloads() {
+    let p = Pool::new();
+    let c = p.client();
+    let treasury = Address::generate(&p.env);
+    assert_eq!(
+        c.try_set_treasury(&p.admin, &treasury),
+        Err(Ok(Error::ProposalNotFound))
+    );
+    p.approve_treasury(&treasury);
+    c.set_treasury(&p.admin, &treasury);
+    assert_eq!(c.get_treasury(), Some(treasury));
+
+    assert_eq!(
+        c.try_set_max_session_duration(&p.admin, &10),
+        Err(Ok(Error::ProposalNotFound))
+    );
+    p.approve_duration(10);
+    c.set_max_session_duration(&p.admin, &10);
+    assert_eq!(c.get_max_session_duration(), 10);
 }
 
 #[test]
@@ -142,9 +220,15 @@ fn upgrade_preserves_live_escrow_and_nondefault_configuration() {
     p.env.cost_estimate().budget().reset_unlimited();
     p.id = p.env.register(wasm.as_slice(), ());
     let c = p.client();
-    c.initialize(&p.admin, &p.treasury);
+    c.initialize(
+        &soroban_sdk::vec![&p.env, p.admin.clone(), p.admin2.clone()],
+        &2,
+        &p.treasury,
+    );
     let next = Address::generate(&p.env);
+    p.approve_treasury(&next);
     c.set_treasury(&p.admin, &next);
+    p.approve_fee(350);
     c.set_platform_fee(&p.admin, &350);
     let id = p.lock(1, 1000);
     let before = c.get_session(&id);
@@ -152,6 +236,7 @@ fn upgrade_preserves_live_escrow_and_nondefault_configuration() {
     wasm.extend_from_slice(b"\x00\x03\x02v2");
     let hash = p.env.deployer().upload_contract_wasm(wasm.as_slice());
     assert_ne!(p.id.executable(), Some(Executable::Wasm(hash.clone())));
+    p.approve_upgrade(&hash);
     c.upgrade(&p.admin, &hash);
     assert_eq!(p.id.executable(), Some(Executable::Wasm(hash)));
     assert_eq!(c.get_session(&id), before);

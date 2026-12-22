@@ -48,20 +48,21 @@ pub enum ContractError {
     ReentrancyDetected = 700,
     SessionExpired = 701,
     DisputeWindowNotPassed = 702,
+    InvalidAdminConfiguration = 703,
+    ProposalNotFound = 704,
+    ProposalAlreadyExists = 705,
+    ProposalAlreadyApproved = 706,
+    ProposalNotApproved = 707,
+    InvalidProposal = 708,
+    InvalidExtension = 709,
 }
 
 #[soroban_sdk::contractevent(topics = ["Initialized"])]
 pub struct Initialized {
     #[topic]
-    pub admin: Address,
-    pub treasury: Address,
+    pub admins: Vec<Address>,
+    pub threshold: u32,
     pub dispute_window: u32,
-}
-
-#[soroban_sdk::contractevent(topics = ["TreasuryUpdated"])]
-pub struct TreasuryUpdated {
-    #[topic]
-    pub treasury: Address,
 }
 
 #[soroban_sdk::contractevent(topics = ["FundsLocked"])]
@@ -108,6 +109,8 @@ pub struct Session {
 #[derive(Clone)]
 enum DataKey {
     Admin,
+    Admins,
+    AdminThreshold,
     Treasury,
     Initialized,
     MaxDuration,
@@ -119,10 +122,41 @@ enum DataKey {
     WasmHash,
     /// Off-chain relay endpoint configured by the admin via `set_webhook`.
     WebhookUrl,
+    Proposal(BytesN<32>),
+    ProposalVote(BytesN<32>, Address),
+    ProposalExecuted(BytesN<32>),
+    Extension(Bytes),
+    Role(BytesN<32>, Address),
+    ActiveSessionsCount,
+    TotalVolumeLocked,
+    TotalSessionsCount,
+    TotalDisputesCount,
+    TotalFeesCollected,
+    TotalResolutionLedgers,
+    ResolvedDisputesCount,
+    DisputeOpenedLedger(Bytes),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposal {
+    pub payload: Bytes,
+    pub approvals: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtensionProposal {
+    pub proposed_by: Address,
+    pub additional_ledgers: u32,
 }
 
 // Keep completion metadata separate so existing Session records remain readable.
 pub const DISPUTE_WINDOW: u32 = 1_000;
+pub const DEFAULT_ADMIN_ROLE: [u8; 32] = [0; 32];
+pub const FEE_MANAGER_ROLE: [u8; 32] = [1; 32];
+pub const UPGRADER_ROLE: [u8; 32] = [2; 32];
+pub const DISPUTE_RESOLVER_ROLE: [u8; 32] = [3; 32];
 
 #[soroban_sdk::contractevent(topics = ["SessionCompleted"])]
 pub struct SessionCompleted {
@@ -130,6 +164,36 @@ pub struct SessionCompleted {
     pub session_id: Bytes,
     pub seller: Address,
     pub completed_at: u64,
+}
+
+#[soroban_sdk::contractevent(topics = ["ExtensionProposed"])]
+pub struct ExtensionProposed {
+    #[topic]
+    pub session_id: Bytes,
+    pub proposed_by: Address,
+    pub additional_ledgers: u32,
+}
+
+#[soroban_sdk::contractevent(topics = ["ExtensionAccepted"])]
+pub struct ExtensionAccepted {
+    #[topic]
+    pub session_id: Bytes,
+    pub accepted_by: Address,
+    pub new_expires_at: u32,
+}
+
+#[soroban_sdk::contractevent(topics = ["RoleGranted"])]
+pub struct RoleGranted {
+    pub role: BytesN<32>,
+    pub account: Address,
+    pub caller: Address,
+}
+
+#[soroban_sdk::contractevent(topics = ["RoleRevoked"])]
+pub struct RoleRevoked {
+    pub role: BytesN<32>,
+    pub account: Address,
+    pub caller: Address,
 }
 
 #[soroban_sdk::contractevent(topics = ["SessionApproved"])]
@@ -204,8 +268,14 @@ fn require_initialized(env: &Env) -> Result<(), ContractError> {
     Ok(())
 }
 
-fn read_admin(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&DataKey::Admin)
+fn read_admins(env: &Env) -> Option<Vec<Address>> {
+    env.storage().instance().get(&DataKey::Admins)
+}
+
+fn is_admin(env: &Env, address: &Address) -> bool {
+    read_admins(env)
+        .map(|admins| admins.contains(address))
+        .unwrap_or(false)
 }
 
 fn role_bytes(env: &Env, role: [u8; 32]) -> BytesN<32> {
@@ -229,23 +299,157 @@ fn has_role(env: &Env, role: &BytesN<32>, account: &Address) -> bool {
 /// public error contract.
 fn require_role(env: &Env, role: &BytesN<32>, caller: &Address) -> Result<(), ContractError> {
     require_initialized(env)?;
-    let default_admin = role_bytes(env, DEFAULT_ADMIN_ROLE);
-    if !has_role(env, role, caller) && !has_role(env, &default_admin, caller) {
+    if !has_role(env, role, caller) && !is_admin(env, caller) {
         return Err(ContractError::NotAdmin);
     }
     caller.require_auth();
     Ok(())
 }
 
-fn require_admin(env: &Env, caller: &Address) -> Result<Address, ContractError> {
+fn require_admin(env: &Env, caller: &Address) -> Result<(), ContractError> {
     require_initialized(env)?;
-    let admin = read_admin(env).ok_or(ContractError::NotInitialized)?;
-    let default_admin = role_bytes(env, DEFAULT_ADMIN_ROLE);
-    if caller != &admin && !has_role(env, &default_admin, caller) {
+    if !is_admin(env, caller) {
         return Err(ContractError::NotAdmin);
     }
     caller.require_auth();
-    Ok(admin)
+    Ok(())
+}
+
+fn append_bytes(env: &Env, target: &mut Bytes, part: &Bytes) {
+    let _ = env;
+    target.append(part);
+}
+
+fn address_bytes(_env: &Env, address: &Address) -> Bytes {
+    address.to_string().to_bytes()
+}
+
+fn action_payload(env: &Env, action: &[u8], data: &Bytes) -> Bytes {
+    let mut payload = Bytes::from_slice(env, action);
+    append_bytes(env, &mut payload, data);
+    payload
+}
+
+fn fee_action_payload(env: &Env, bps: u32) -> Bytes {
+    action_payload(env, b"fee:", &Bytes::from_array(env, &bps.to_be_bytes()))
+}
+
+fn treasury_action_payload(env: &Env, treasury: &Address) -> Bytes {
+    action_payload(env, b"treasury:", &address_bytes(env, treasury))
+}
+
+fn upgrade_action_payload(env: &Env, hash: &BytesN<32>) -> Bytes {
+    action_payload(env, b"upgrade:", &Bytes::from_array(env, &hash.to_array()))
+}
+
+fn dispute_action_payload(env: &Env, id: &Bytes, buyer: i128, seller: i128) -> Bytes {
+    let mut data = id.clone();
+    data.append(&Bytes::from_array(env, &buyer.to_be_bytes()));
+    data.append(&Bytes::from_array(env, &seller.to_be_bytes()));
+    action_payload(env, b"dispute:", &data)
+}
+
+fn duration_action_payload(env: &Env, duration: u32) -> Bytes {
+    action_payload(env, b"duration:", &Bytes::from_array(env, &duration.to_be_bytes()))
+}
+
+pub fn admin_payload_for_fee(env: &Env, bps: u32) -> Bytes {
+    fee_action_payload(env, bps)
+}
+
+pub fn admin_payload_for_treasury(env: &Env, treasury: &Address) -> Bytes {
+    treasury_action_payload(env, treasury)
+}
+
+pub fn admin_payload_for_upgrade(env: &Env, hash: &BytesN<32>) -> Bytes {
+    upgrade_action_payload(env, hash)
+}
+
+pub fn admin_payload_for_dispute(
+    env: &Env,
+    session_id: &Bytes,
+    buyer_share: i128,
+    seller_share: i128,
+) -> Bytes {
+    dispute_action_payload(env, session_id, buyer_share, seller_share)
+}
+
+pub fn admin_payload_for_duration(env: &Env, duration: u32) -> Bytes {
+    duration_action_payload(env, duration)
+}
+
+fn proposal_id(env: &Env, payload: &Bytes) -> BytesN<32> {
+    env.crypto().sha256(payload).into()
+}
+
+fn require_approved_action(env: &Env, payload: &Bytes) -> Result<(), ContractError> {
+    let id = proposal_id(env, payload);
+    let proposal: AdminProposal = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Proposal(id.clone()))
+        .ok_or(ContractError::ProposalNotFound)?;
+    let threshold: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::AdminThreshold)
+        .ok_or(ContractError::NotInitialized)?;
+    if proposal.payload != *payload || proposal.approvals < threshold {
+        return Err(ContractError::ProposalNotApproved);
+    }
+    if env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::ProposalExecuted(id.clone()))
+        .unwrap_or(false)
+    {
+        return Err(ContractError::InvalidProposal);
+    }
+    env.storage()
+        .persistent()
+        .set(&DataKey::ProposalExecuted(id), &true);
+    Ok(())
+}
+
+fn initialize_admins(
+    env: &Env,
+    admins: Vec<Address>,
+    threshold: u32,
+) -> Result<(), ContractError> {
+    if env.storage().instance().has(&DataKey::Initialized) {
+        return Err(ContractError::AlreadyInitialized);
+    }
+    if admins.len() < 2 || threshold < 2 || threshold > admins.len() {
+        return Err(ContractError::InvalidAdminConfiguration);
+    }
+    let mut index = 0;
+    while index < admins.len() {
+        let admin = admins.get(index).unwrap();
+        let mut previous_index = 0;
+        while previous_index < index {
+            if admins.get(previous_index) == Some(admin.clone()) {
+                return Err(ContractError::InvalidAdminConfiguration);
+            }
+            previous_index += 1;
+        }
+        admin.require_auth();
+        index += 1;
+    }
+    env.storage().instance().set(&DataKey::Admins, &admins);
+    env.storage()
+        .instance()
+        .set(&DataKey::AdminThreshold, &threshold);
+    env.storage()
+        .instance()
+        .set(&DataKey::MaxDuration, &DEFAULT_MAX_DURATION);
+    env.storage().instance().set(&DataKey::Initialized, &true);
+    Initialized {
+        admins,
+        threshold,
+        dispute_window: DISPUTE_WINDOW,
+    }
+    .publish(env);
+    Ok(())
 }
 
 fn max_duration(env: &Env) -> u32 {
@@ -340,11 +544,6 @@ fn fee_for(env: &Env, amount: i128) -> Result<i128, ContractError> {
         .ok_or(ContractError::Overflow)
 }
 
-#[soroban_sdk::contractevent(topics = ["PlatformFeeUpdated"])]
-pub struct PlatformFeeUpdated {
-    pub fee_bps: u32,
-}
-
 #[soroban_sdk::contractevent(topics = ["DisputeOpened"])]
 pub struct DisputeOpened {
     #[topic]
@@ -397,39 +596,95 @@ impl SkillSyncContract {
         vec![&env, String::from_str(&env, "Hello"), to]
     }
 
-    pub fn initialize(env: Env, admin: Address, treasury: Address) -> Result<(), ContractError> {
-        if env.storage().instance().has(&DataKey::Initialized) {
-            return Err(ContractError::AlreadyInitialized);
-        }
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::Admin, &admin);
+    pub fn set_admins(
+        env: Env,
+        admins: Vec<Address>,
+        threshold: u32,
+    ) -> Result<(), ContractError> {
+        initialize_admins(&env, admins, threshold)
+    }
+
+    pub fn initialize(
+        env: Env,
+        admins: Vec<Address>,
+        threshold: u32,
+        treasury: Address,
+    ) -> Result<(), ContractError> {
+        initialize_admins(&env, admins, threshold)?;
         env.storage().instance().set(&DataKey::Treasury, &treasury);
-        env.storage()
-            .instance()
-            .set(&DataKey::MaxDuration, &DEFAULT_MAX_DURATION);
-        env.storage().instance().set(&DataKey::Initialized, &true);
-        // Grant the root role without publishing an extra event: the
-        // initialization event count is part of the public contract.
-        env.storage().persistent().set(
-            &role_key(&env, &role_bytes(&env, DEFAULT_ADMIN_ROLE), &admin),
-            &true,
-        );
-        Initialized {
-            admin,
-            treasury,
-            dispute_window: DISPUTE_WINDOW,
+        Ok(())
+    }
+
+    pub fn get_admin_proposal_id(env: Env, payload: Bytes) -> BytesN<32> {
+        proposal_id(&env, &payload)
+    }
+
+    pub fn submit_admin_proposal(
+        env: Env,
+        caller: Address,
+        proposal_id_arg: BytesN<32>,
+        payload: Bytes,
+    ) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        if payload.is_empty() || proposal_id(&env, &payload) != proposal_id_arg {
+            return Err(ContractError::InvalidProposal);
         }
-        .publish(&env);
+        let key = DataKey::Proposal(proposal_id_arg.clone());
+        if env.storage().persistent().has(&key) {
+            return Err(ContractError::ProposalAlreadyExists);
+        }
+        env.storage().persistent().set(
+            &key,
+            &AdminProposal {
+                payload,
+                approvals: 1,
+            },
+        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::ProposalVote(proposal_id_arg, caller), &true);
+        Ok(())
+    }
+
+    pub fn approve_admin_proposal(
+        env: Env,
+        caller: Address,
+        proposal_id: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        require_admin(&env, &caller)?;
+        let key = DataKey::Proposal(proposal_id.clone());
+        let mut proposal: AdminProposal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(ContractError::ProposalNotFound)?;
+        let vote_key = DataKey::ProposalVote(proposal_id, caller.clone());
+        if env.storage().persistent().has(&vote_key) {
+            return Err(ContractError::ProposalAlreadyApproved);
+        }
+        proposal.approvals = proposal
+            .approvals
+            .checked_add(1)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().set(&vote_key, &true);
         Ok(())
     }
 
     pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
-        require_role(&env, &role_bytes(&env, FEE_MANAGER_ROLE), &caller)?;
+        require_admin(&env, &caller)?;
         if bps > 1000 {
             return Err(ContractError::InvalidAmount);
         }
+        require_approved_action(&env, &fee_action_payload(&env, bps))?;
+        let old_fee_bps = Self::get_platform_fee(env.clone());
         env.storage().persistent().set(&DataKey::FeeBps, &bps);
-        PlatformFeeUpdated { fee_bps: bps }.publish(&env);
+        PlatformFeeUpdated {
+            old_fee_bps,
+            new_fee_bps: bps,
+            updated_by: caller,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -441,7 +696,7 @@ impl SkillSyncContract {
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
-        read_admin(&env)
+        read_admins(&env).and_then(|admins| admins.get(0))
     }
 
     /// Grants `role` to `account`. Only the default admin role may call it.
@@ -495,13 +750,15 @@ impl SkillSyncContract {
 
     pub fn set_treasury(env: Env, caller: Address, treasury: Address) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
-        let old_treasury: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Treasury)
-            .ok_or(ContractError::NotInitialized)?;
+        require_approved_action(&env, &treasury_action_payload(&env, &treasury))?;
+        let old_treasury: Address = env.storage().instance().get(&DataKey::Treasury).unwrap_or(treasury.clone());
         env.storage().instance().set(&DataKey::Treasury, &treasury);
-        TreasuryUpdated { treasury }.publish(&env);
+        TreasuryUpdated {
+            old_treasury,
+            new_treasury: treasury,
+            updated_by: caller,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -515,6 +772,7 @@ impl SkillSyncContract {
         if new_wasm_hash == zero_hash {
             return Err(ContractError::InvalidWasmHash);
         }
+        require_approved_action(&env, &upgrade_action_payload(&env, &new_wasm_hash))?;
         let old_wasm_hash = env
             .storage()
             .instance()
@@ -541,6 +799,7 @@ impl SkillSyncContract {
         max_duration_ledgers: u32,
     ) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
+        require_approved_action(&env, &duration_action_payload(&env, max_duration_ledgers))?;
         env.storage()
             .instance()
             .set(&DataKey::MaxDuration, &max_duration_ledgers);
@@ -560,7 +819,9 @@ impl SkillSyncContract {
     /// relaying. Emits `WebhookUpdated` so the indexer can pick the URL up.
     pub fn set_webhook(env: Env, url: String) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        let admin = read_admin(&env).ok_or(ContractError::NotInitialized)?;
+        let admin = read_admins(&env)
+            .and_then(|admins| admins.get(0))
+            .ok_or(ContractError::NotInitialized)?;
         admin.require_auth();
         env.storage().instance().set(&DataKey::WebhookUrl, &url);
         WebhookUpdated {
@@ -700,6 +961,91 @@ impl SkillSyncContract {
         Ok(())
     }
 
+    pub fn propose_extension(
+        env: Env,
+        session_id: Bytes,
+        caller: Address,
+        additional_ledgers: u32,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let session = get_session(&env, &session_id)?;
+        if session.status != SessionStatus::Locked
+            || env.ledger().sequence() > session.expires_at
+            || additional_ledgers == 0
+        {
+            return Err(ContractError::InvalidExtension);
+        }
+        if caller != session.buyer && caller != session.seller {
+            return Err(ContractError::Unauthorized);
+        }
+        caller.require_auth();
+        let key = DataKey::Extension(session_id.clone());
+        if let Some(existing) = env
+            .storage()
+            .persistent()
+            .get::<_, ExtensionProposal>(&key)
+        {
+            if existing.proposed_by != caller {
+                return Err(ContractError::InvalidExtension);
+            }
+        }
+        env.storage().persistent().set(
+            &key,
+            &ExtensionProposal {
+                proposed_by: caller.clone(),
+                additional_ledgers,
+            },
+        );
+        ExtensionProposed {
+            session_id,
+            proposed_by: caller,
+            additional_ledgers,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    pub fn accept_extension(
+        env: Env,
+        session_id: Bytes,
+        caller: Address,
+    ) -> Result<(), ContractError> {
+        require_initialized(&env)?;
+        let mut session = get_session(&env, &session_id)?;
+        let key = DataKey::Extension(session_id.clone());
+        let proposal: ExtensionProposal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(ContractError::InvalidExtension)?;
+        let counterparty = if proposal.proposed_by == session.buyer {
+            &session.seller
+        } else {
+            &session.buyer
+        };
+        if &caller != counterparty
+            || session.status != SessionStatus::Locked
+            || env.ledger().sequence() > session.expires_at
+        {
+            return Err(ContractError::InvalidExtension);
+        }
+        caller.require_auth();
+        session.expires_at = session
+            .expires_at
+            .checked_add(proposal.additional_ledgers)
+            .ok_or(ContractError::Overflow)?;
+        let new_expires_at = session.expires_at;
+        put_session(&env, &session_id, &session);
+        env.storage().persistent().remove(&key);
+        ExtensionAccepted {
+            session_id,
+            accepted_by: caller,
+            new_expires_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     /// Issue-named wrapper for `complete_session` taking a fixed 32-byte id.
     pub fn complete_session_bytes32(env: Env, session_id: BytesN<32>) -> Result<(), ContractError> {
         require_initialized(&env)?;
@@ -716,11 +1062,11 @@ impl SkillSyncContract {
         require_initialized(&env)?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
-        ensure_not_finalized(&s)?;
         if caller != s.buyer {
             return Err(ContractError::NotBuyer);
         }
         caller.require_auth();
+        ensure_not_finalized(&s)?;
         ensure_not_expired(&s, env.ledger().sequence())?;
         match s.status {
             SessionStatus::Completed => {}
@@ -914,7 +1260,11 @@ impl SkillSyncContract {
         seller_share: i128,
     ) -> Result<(), ContractError> {
         require_initialized(&env)?;
-        require_role(&env, &role_bytes(&env, DISPUTE_RESOLVER_ROLE), &caller)?;
+        require_admin(&env, &caller)?;
+        require_approved_action(
+            &env,
+            &dispute_action_payload(&env, &session_id, buyer_share, seller_share),
+        )?;
         let _guard = ReentrancyGuard::enter(&env)?;
         let mut s = get_session(&env, &session_id)?;
         if s.status != SessionStatus::Disputed {
