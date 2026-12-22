@@ -20,6 +20,26 @@ can trigger a full refund starting 1,001 ledgers after completion.
 Older completed sessions without this metadata cannot be timed out by
 guessing a completion date. They retain the approval and dispute paths.
 
+## Off-chain relay webhook
+
+The admin configures where the off-chain indexer should POST relayed events
+with `set_webhook(url)`. It requires the stored admin to authorize the call.
+An empty URL clears the endpoint and stops relaying. `get_webhook` returns
+the current URL, and every change emits a `WebhookUpdated` event
+(`url`, `updated_by`, `timestamp`) so the indexer can pick it up.
+
+Each relayed event carries the session ID as its second topic and the
+event-specific fields as structured data, which the indexer maps to a
+`{ sessionId, eventType, data }` payload. The relayed event types are:
+
+- `FundsLocked` — funds escrowed for a session.
+- `SessionCompleted` — the seller marked the session complete.
+- `SessionApproved` — the buyer released payment.
+- `SessionRefunded` — the buyer was refunded.
+- `AutoRefundExecuted` — a timed-out session was refunded automatically.
+- `DisputeOpened` — a dispute was opened.
+- `DisputeResolved` — a dispute was resolved by a split.
+
 ## Test
 
 ```sh
