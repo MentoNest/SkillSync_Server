@@ -29,14 +29,20 @@ pub enum ContractError {
     SessionAlreadyRefunded = 305,
     SessionInDispute = 306,
 
-    /// Amount validation errors (code 400)
+    /// Amount validation errors (codes 400-401)
     InvalidAmount = 400,
+    InsufficientBalance = 401,
 
-    /// Overflow errors (code 402)
-    Overflow = 402,
+    /// Fee validation errors (code 402)
+    FeeTooHigh = 402,
 
-    /// Split validation errors (codes 500-502)
-    InvalidSplit = 500,
+    /// Split validation errors (code 403)
+    InvalidSplit = 403,
+
+    /// Arithmetic overflow errors (code 404)
+    Overflow = 404,
+
+    /// Dispute validation errors (codes 501-502)
     DisputeAlreadyOpen = 501,
     DisputeNotOpen = 502,
 
@@ -674,7 +680,7 @@ impl SkillSyncContract {
     pub fn set_platform_fee(env: Env, caller: Address, bps: u32) -> Result<(), ContractError> {
         require_admin(&env, &caller)?;
         if bps > 1000 {
-            return Err(ContractError::InvalidAmount);
+            return Err(ContractError::FeeTooHigh);
         }
         require_approved_action(&env, &fee_action_payload(&env, bps))?;
         let old_fee_bps = Self::get_platform_fee(env.clone());
@@ -858,7 +864,11 @@ impl SkillSyncContract {
             return Err(ContractError::DuplicateSessionId);
         }
         buyer.require_auth();
-        token::Client::new(&env, &token_address).transfer(
+        let token_client = token::Client::new(&env, &token_address);
+        if token_client.balance(&buyer) < amount {
+            return Err(ContractError::InsufficientBalance);
+        }
+        token_client.transfer(
             &buyer,
             &env.current_contract_address(),
             &amount,

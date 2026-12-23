@@ -6,8 +6,37 @@ use skillsync_contract::{
 };
 use soroban_sdk::{
     testutils::{Events, Ledger},
-    Event, String,
+    Bytes, Event, String,
 };
+
+#[test]
+fn amount_and_fee_errors_match_their_contract_codes() {
+    assert_eq!(Error::InvalidAmount as u32, 400);
+    assert_eq!(Error::InsufficientBalance as u32, 401);
+    assert_eq!(Error::FeeTooHigh as u32, 402);
+    assert_eq!(Error::InvalidSplit as u32, 403);
+    assert_eq!(Error::Overflow as u32, 404);
+}
+
+#[test]
+fn invalid_amount_and_insufficient_balance_are_distinct() {
+    let p = Pool::new();
+    let c = p.client();
+    let id = Bytes::from_slice(&p.env, &[1; 32]);
+
+    assert_eq!(
+        c.try_lock_funds(&id, &p.buyer, &p.seller, &0, &p.token),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_lock_funds(&id, &p.buyer, &p.seller, &-1, &p.token),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        c.try_lock_funds(&id, &p.buyer, &p.seller, &100_001, &p.token),
+        Err(Ok(Error::InsufficientBalance))
+    );
+}
 
 #[test]
 fn refund_window_starts_at_completion_and_excludes_its_last_ledger() {
@@ -160,7 +189,7 @@ fn fees_round_down_and_accumulate_without_crossing_the_cap() {
     let c = p.client();
     assert_eq!(
         c.try_set_platform_fee(&p.admin, &1001),
-        Err(Ok(Error::InvalidAmount))
+        Err(Ok(Error::FeeTooHigh))
     );
     let mut total = 0;
     let mut fees = 0;
