@@ -87,6 +87,11 @@ export class ProfilesService {
         skills: dto.skills,
         hourlyRate: dto.hourlyRate!.toFixed(2),
         expertise: dto.expertise ?? null,
+        yearsOfExperience: dto.yearsOfExperience ?? null,
+        currentRole: dto.currentRole ?? null,
+        company: dto.company ?? null,
+        languagesSpoken: dto.languagesSpoken ?? null,
+        mentoringStyleDescription: dto.mentoringStyleDescription ?? null,
       }),
     );
   }
@@ -124,6 +129,14 @@ export class ProfilesService {
       where: { userId },
     });
     if (!profile) throw new NotFoundException('Mentee profile not found');
+    return profile;
+  }
+
+  async getMentor(userId: string): Promise<MentorProfile> {
+    const profile = await this.dataSource.manager.findOne(MentorProfile, {
+      where: { userId },
+    });
+    if (!profile) throw new NotFoundException('Mentor profile not found');
     return profile;
   }
 

@@ -41,21 +41,21 @@ export class UpdateMentorProfileDto {
   @IsOptional()
   @Transform(trim)
   @IsString()
-  @Length(10, 2000)
+  @Length(10, 1000)
   bio?: string;
 
   @IsOptional()
   @Transform(trimEach)
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(30)
+  @ArrayMaxSize(20)
   @IsString({ each: true })
   skills?: string[];
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
-  @Max(100000)
+  @Max(1000)
   hourlyRate?: number;
 
   @IsOptional()
@@ -64,6 +64,37 @@ export class UpdateMentorProfileDto {
   @ArrayMaxSize(30)
   @IsString({ each: true })
   expertise?: string[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(70)
+  yearsOfExperience?: number;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(200)
+  currentRole?: string;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(200)
+  company?: string;
+
+  @IsOptional()
+  @Transform(trimEach)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  languagesSpoken?: string[];
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @Length(0, 1000)
+  mentoringStyleDescription?: string;
 }
 
 /** Partial mentee update: every field is optional and individually validated. */
