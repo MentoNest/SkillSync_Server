@@ -22,7 +22,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/guards/jwt-auth.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { MENTEE_ROLE } from '../users/entities/role.entity';
+import { MENTEE_ROLE, MENTOR_ROLE } from '../users/entities/role.entity';
 import { CreateProfileDto } from './dto/create-profile.dto';
 import { parseProfilePatch } from './dto/update-profile.dto';
 import { ProfilesService } from './profiles.service';
@@ -54,6 +54,12 @@ export class ProfilesController {
   @Roles(MENTEE_ROLE)
   getMentee(@Req() request: AuthenticatedRequest) {
     return this.profiles.getMentee(request.user!.id);
+  }
+
+  @Get('mentor')
+  @Roles(MENTOR_ROLE)
+  getMentor(@Req() request: AuthenticatedRequest) {
+    return this.profiles.getMentor(request.user!.id);
   }
 
   /**

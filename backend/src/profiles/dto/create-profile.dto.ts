@@ -33,20 +33,20 @@ export class CreateProfileDto {
   // --- mentor fields ---
   @ValidateIf(isMentor)
   @IsString()
-  @Length(10, 2000)
+  @Length(10, 1000)
   bio?: string;
 
   @ValidateIf(isMentor)
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(30)
+  @ArrayMaxSize(20)
   @IsString({ each: true })
   skills?: string[];
 
   @ValidateIf(isMentor)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
-  @Max(100000)
+  @Max(1000)
   hourlyRate?: number;
 
   @ValidateIf(
@@ -56,6 +56,46 @@ export class CreateProfileDto {
   @ArrayMaxSize(30)
   @IsString({ each: true })
   expertise?: string[];
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentor(dto) && dto.yearsOfExperience !== undefined,
+  )
+  @IsInt()
+  @Min(0)
+  @Max(70)
+  yearsOfExperience?: number;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentor(dto) && dto.currentRole !== undefined,
+  )
+  @IsString()
+  @MaxLength(200)
+  currentRole?: string;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) => isMentor(dto) && dto.company !== undefined,
+  )
+  @IsString()
+  @MaxLength(200)
+  company?: string;
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentor(dto) && dto.languagesSpoken !== undefined,
+  )
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  languagesSpoken?: string[];
+
+  @ValidateIf(
+    (dto: CreateProfileDto) =>
+      isMentor(dto) && dto.mentoringStyleDescription !== undefined,
+  )
+  @IsString()
+  @Length(0, 1000)
+  mentoringStyleDescription?: string;
 
   // --- mentee fields ---
   @ValidateIf(isMentee)

@@ -12,6 +12,13 @@ export const MENTOR_REQUIRED: FieldRule[] = [
   { field: 'expertise', description: 'Add your areas of expertise' },
   { field: 'avatarUrl', description: 'Upload a profile picture' },
   { field: 'availabilitySlots', description: 'Add your availability slots' },
+  { field: 'yearsOfExperience', description: 'Enter your years of experience' },
+  { field: 'currentRole', description: 'Add your current role or job title' },
+  { field: 'languagesSpoken', description: 'List the languages you speak' },
+  {
+    field: 'mentoringStyleDescription',
+    description: 'Describe your mentoring style',
+  },
 ];
 
 export const MENTEE_REQUIRED: FieldRule[] = [
@@ -23,8 +30,9 @@ export const MENTEE_REQUIRED: FieldRule[] = [
 /** Mentor-only extras; together they are worth up to BONUS_MAX points. */
 export const MENTOR_OPTIONAL: FieldRule[] = [
   { field: 'portfolioLinks', description: 'Link to your portfolio' },
-  { field: 'education', description: 'Add your education' },
-  { field: 'certifications', description: 'Add your certifications' },
+  { field: 'educationHistory', description: 'Add your education history' },
+  { field: 'certificationsHistory', description: 'Add your certifications' },
+  { field: 'company', description: 'Add your current company or employer' },
 ];
 
 export const BONUS_MAX = 10;
