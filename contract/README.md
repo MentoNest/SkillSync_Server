@@ -20,6 +20,49 @@ can trigger a full refund starting 1,001 ledgers after completion.
 Older completed sessions without this metadata cannot be timed out by
 guessing a completion date. They retain the approval and dispute paths.
 
+## Multi-signature administration
+
+Initialize the admin set with `set_admins(admins, threshold)`. At least two
+distinct admins and a threshold of at least two are required, and every listed
+admin must authorize initialization. `initialize(admins, threshold, treasury)`
+is also available when the treasury should be set during initialization.
+`set_admins` leaves the treasury unset until an approved treasury proposal is
+executed. The admin set is immutable after initialization.
+
+An admin submits a proposal with
+`submit_admin_proposal(caller, proposal_id, payload)`; the proposer counts as
+the first approval. Other admins call
+`approve_admin_proposal(caller, proposal_id)`. Proposal IDs must be the SHA-256
+hash of the payload and can be obtained with `get_admin_proposal_id(payload)`.
+The critical operation executes only after the configured threshold has
+approved its exact payload, and each proposal can execute once.
+
+Action payloads are bytes with these canonical formats (`||` means
+concatenation):
+
+- Fee: `fee:` || `bps` as a 4-byte big-endian unsigned integer.
+- Treasury: `treasury:` || the address's Soroban string bytes.
+- Upgrade: `upgrade:` || the 32-byte Wasm hash.
+- Dispute resolution: `dispute:` || session ID bytes || buyer share || seller
+  share, with each share encoded as a 16-byte big-endian signed integer.
+- Maximum session duration: `duration:` || the duration as a 4-byte
+  big-endian unsigned integer.
+
+The contract library exposes Rust payload helpers for these formats. The
+fee-manager role cannot bypass multisig approval for fee changes; treasury
+changes, upgrades, duration changes and dispute resolutions are likewise
+threshold-gated.
+
+## Deadline extensions
+
+Either buyer or seller can call
+Either party can call
+`propose_extension(session_id, caller, additional_ledgers)` while a session is
+locked and unexpired. Only the other party can call
+`accept_extension(session_id, caller)`; the new expiry is applied only after
+acceptance. A proposal can be replaced only by the party who made it, and
+zero-length or overflowing extensions are rejected.
+
 ## Off-chain relay webhook
 
 The admin configures where the off-chain indexer should POST relayed events
@@ -63,7 +106,7 @@ with the same interface. It checks the executable, session and configuration
 at the original address and settles the existing escrow through the new code.
 It does not exercise migration to an incompatible schema.
 
-Only the buyer or seller can open a dispute. Any caller can trigger
-a refund after the 1,000-ledger completion window, with funds always
-returned to the recorded buyer. The admin must authorize code replacements,
-fee changes, treasury updates, duration changes and dispute resolution.
+Only the buyer or seller can open a dispute. Any caller can trigger a refund
+after the 1,000-ledger completion window, with funds always returned to the
+recorded buyer. Code replacements, fee changes, treasury updates, duration
+changes and dispute resolutions require threshold-approved admin proposals.

@@ -4,6 +4,28 @@ use super::*;
 use soroban_sdk::testutils::{Address as _, Events as _};
 use soroban_sdk::{vec, Address, BytesN, Env, Event, String};
 
+fn initialize(
+    env: &Env,
+    client: &SkillSyncContractClient,
+    admin: &Address,
+    admin2: &Address,
+    treasury: &Address,
+) {
+    let admins = vec![env, admin.clone(), admin2.clone()];
+    client.initialize(&admins, &2, treasury);
+}
+
+fn approve(
+    client: &SkillSyncContractClient,
+    admin: &Address,
+    admin2: &Address,
+    payload: soroban_sdk::Bytes,
+) {
+    let id = client.get_admin_proposal_id(&payload);
+    client.submit_admin_proposal(admin, &id, &payload);
+    client.approve_admin_proposal(admin2, &id);
+}
+
 #[test]
 fn hello_returns_greeting() {
     let env = Env::default();
@@ -29,9 +51,10 @@ fn initialize_sets_admin_treasury_and_default_duration() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
     let treasury = Address::generate(&env);
 
-    client.initialize(&admin, &treasury);
+    initialize(&env, &client, &admin, &admin2, &treasury);
 
     assert_eq!(env.events().all().events().len(), 1);
     assert_eq!(client.get_admin(), Some(admin));
@@ -48,8 +71,12 @@ fn initialize_cannot_be_called_twice() {
     let admin = Address::generate(&env);
     let treasury = Address::generate(&env);
 
-    client.initialize(&admin, &treasury);
-    let result = client.try_initialize(&admin, &treasury);
+    initialize(&env, &client, &admin, &Address::generate(&env), &treasury);
+    let result = client.try_initialize(
+        &vec![&env, admin.clone(), Address::generate(&env)],
+        &2,
+        &treasury,
+    );
 
     assert_eq!(result, Err(Ok(ContractError::AlreadyInitialized)));
     assert_eq!(client.get_admin(), Some(admin));
@@ -63,9 +90,10 @@ fn initialize_requires_admin_authorization() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
     let treasury = Address::generate(&env);
 
-    client.initialize(&admin, &treasury);
+    initialize(&env, &client, &admin, &admin2, &treasury);
 }
 
 #[test]
@@ -75,15 +103,21 @@ fn rbac_grant_revoke_and_role_gates() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
     let fee_manager = Address::generate(&env);
     let fee_role = BytesN::from_array(&env, &FEE_MANAGER_ROLE);
 
-    client.initialize(&admin, &Address::generate(&env));
+    initialize(&env, &client, &admin, &admin2, &Address::generate(&env));
     assert_eq!(client.has_role(&fee_role, &fee_manager), false);
 
     client.grant_role(&admin, &fee_role, &fee_manager);
     assert_eq!(client.has_role(&fee_role, &fee_manager), true);
-    client.set_platform_fee(&fee_manager, &100);
+    assert_eq!(
+        client.try_set_platform_fee(&fee_manager, &100),
+        Err(Ok(ContractError::NotAdmin))
+    );
+    approve(&client, &admin, &admin2, admin_payload_for_fee(&env, 100));
+    client.set_platform_fee(&admin, &100);
     assert_eq!(client.get_platform_fee(), 100);
 
     client.revoke_role(&admin, &fee_role, &fee_manager);
@@ -101,10 +135,11 @@ fn rbac_only_default_admin_can_manage_roles() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
     let stranger = Address::generate(&env);
     let upgrader_role = BytesN::from_array(&env, &UPGRADER_ROLE);
 
-    client.initialize(&admin, &Address::generate(&env));
+    initialize(&env, &client, &admin, &admin2, &Address::generate(&env));
     assert_eq!(
         client.try_grant_role(&stranger, &upgrader_role, &stranger),
         Err(Ok(ContractError::NotAdmin))
@@ -119,7 +154,9 @@ fn capped_fee_handles_the_largest_token_amount() {
     let id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &id);
     let admin = Address::generate(&env);
-    client.initialize(&admin, &Address::generate(&env));
+    let admin2 = Address::generate(&env);
+    initialize(&env, &client, &admin, &admin2, &Address::generate(&env));
+    approve(&client, &admin, &admin2, admin_payload_for_fee(&env, 1_000));
     client.set_platform_fee(&admin, &1_000);
     env.as_contract(&id, || {
         assert_eq!(fee_for(&env, i128::MAX), Ok(i128::MAX / 10));
@@ -133,8 +170,9 @@ fn admin_sets_and_reads_the_relay_webhook() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
+    let admin2 = Address::generate(&env);
 
-    client.initialize(&admin, &Address::generate(&env));
+    initialize(&env, &client, &admin, &admin2, &Address::generate(&env));
     assert_eq!(client.get_webhook(), None);
 
     let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
@@ -150,7 +188,8 @@ fn set_webhook_emits_a_structured_webhook_updated_event() {
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin, &Address::generate(&env));
+    let admin2 = Address::generate(&env);
+    initialize(&env, &client, &admin, &admin2, &Address::generate(&env));
 
     let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
     client.set_webhook(&url);
@@ -160,7 +199,8 @@ fn set_webhook_emits_a_structured_webhook_updated_event() {
         updated_by: admin,
         timestamp: env.ledger().timestamp(),
     };
-    let events = env.events().all().events();
+    let all_events = env.events().all();
+    let events = all_events.events();
     assert_eq!(events.last(), Some(&emitted.to_xdr(&env, &contract_id)));
 }
 
@@ -170,7 +210,13 @@ fn set_webhook_requires_admin_authorization() {
     env.mock_all_auths();
     let contract_id = env.register(SkillSyncContract, ());
     let client = SkillSyncContractClient::new(&env, &contract_id);
-    client.initialize(&Address::generate(&env), &Address::generate(&env));
+    initialize(
+        &env,
+        &client,
+        &Address::generate(&env),
+        &Address::generate(&env),
+        &Address::generate(&env),
+    );
 
     env.set_auths(&[]);
     let url = String::from_str(&env, "https://relayer.example.com/skillsync/events");
